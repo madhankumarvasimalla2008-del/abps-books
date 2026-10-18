@@ -1,5 +1,5 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
-import { createClient as createSupabaseJsClient } from '@supabase/supabase-js';
+import { createClient as createSupabaseJsClient, type SupabaseClient } from '@supabase/supabase-js';
 import { cookies } from 'next/headers';
 
 /**
@@ -107,11 +107,24 @@ export function createSupabaseClientFromRequest(
   });
 }
 
+let adminClientFactory: (() => SupabaseClient) | null = null;
+
+/**
+ * Injects a custom Supabase Admin Client factory (primarily for automated testing).
+ */
+export function setSupabaseAdminClientFactory(factory: (() => SupabaseClient | any) | null) {
+  adminClientFactory = factory as any;
+}
+
 /**
  * Creates a Supabase Admin Client using the secret Service Role Key.
  * STRICTLY SERVER-SIDE ONLY. NEVER EXPOSE TO THE CLIENT.
  */
-export function createSupabaseAdminClient() {
+export function createSupabaseAdminClient(): SupabaseClient {
+  if (adminClientFactory) {
+    return adminClientFactory();
+  }
+
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder-project.supabase.co';
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-key';
 

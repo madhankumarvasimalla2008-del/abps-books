@@ -364,6 +364,20 @@ export class CustomersRepository {
       return updated || null;
     });
   }
+
+  async deleteCustomer(userId: string): Promise<typeof authUsers.$inferSelect | null> {
+    const [updated] = await db
+      .update(authUsers)
+      .set({
+        isActive: false,
+        deletedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      })
+      .where(and(eq(authUsers.id, userId), isNull(authUsers.deletedAt)))
+      .returning();
+
+    return updated || null;
+  }
 }
 
 export const customersRepository = new CustomersRepository();

@@ -76,6 +76,60 @@ export class ShipmentsService {
     return shipment;
   }
 
+  async getOrderTracking(orderId: string, ctx?: AuthContext) {
+    const order = await ordersRepository.findById(orderId);
+    if (!order) {
+      throw new NotFoundError('Order', orderId);
+    }
+
+    if (ctx) {
+      if (ctx.role === 'customer') {
+        if (order.userId !== ctx.userId) {
+          throw new ForbiddenError('You do not have permission to view tracking for this order');
+        }
+      } else if (ctx.role === 'branch_admin' || ctx.role === 'warehouse' || ctx.role === 'sales') {
+        if (!ctx.branchId || order.branchId !== ctx.branchId) {
+          throw new ForbiddenError('You do not have permission to view shipments for this branch');
+        }
+      }
+    }
+
+    const shipment = await shipmentsRepository.findByOrderIdWithMilestones(orderId);
+
+    const isCustomer = ctx?.role === 'customer';
+
+    return {
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      orderStatus: order.status,
+      shipment: shipment
+        ? {
+            id: shipment.id,
+            trackingNumber: shipment.trackingNumber,
+            carrier: shipment.carrier,
+            status: shipment.status,
+            originBranchId: shipment.originBranchId,
+            branchName: shipment.branchName,
+            destinationAddress: shipment.destinationAddress,
+            estimatedDeliveryDate: shipment.estimatedDeliveryDate,
+            actualDeliveryDate: shipment.actualDeliveryDate,
+            milestones: shipment.milestones || [],
+            ...(!isCustomer ? { notes: shipment.notes } : {}),
+          }
+        : null,
+      statusHistory: (order.statusHistory || []).map((h) => ({
+        id: h.id,
+        previousStatus: h.previousStatus,
+        newStatus: h.newStatus,
+        createdAt: h.createdAt,
+        ...(!isCustomer
+          ? { notes: h.notes, changedById: h.changedById, changedByName: h.changedByName }
+          : {}),
+      })),
+      message: shipment ? undefined : 'Shipment has not been dispatched yet.',
+    };
+  }
+
   async createShipment(input: CreateShipmentInput, ctx?: AuthContext) {
     const order = await ordersRepository.findById(input.orderId);
     if (!order) {

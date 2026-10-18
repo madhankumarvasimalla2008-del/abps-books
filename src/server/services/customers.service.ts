@@ -1,7 +1,11 @@
 import { customersRepository } from '../repositories/customers.repository';
 import { CreateCustomerInput, CustomerAddressInput, CustomerFilterInput, UpdateCustomerAddressInput, UpdateCustomerInput } from '../validation/customers';
-import { ConflictError, ForbiddenError, NotFoundError } from '../errors';
+import { ConflictError, ForbiddenError, NotFoundError, UnauthorizedError } from '../errors';
 import { AuthContext } from '../auth/types';
+import { db } from '@/db';
+import { authUsers } from '@/db/schema';
+import { eq } from 'drizzle-orm';
+import { createSupabaseAdminClient } from '@/lib/supabase/server';
 
 export class CustomersService {
   async listCustomers(filters: CustomerFilterInput, ctx?: AuthContext) {
@@ -111,6 +115,105 @@ export class CustomersService {
       throw new NotFoundError('Address', addressId);
     }
     return updated;
+  }
+
+  async deleteCustomerMe(ctx: AuthContext) {
+    if (!ctx || !ctx.userId) {
+      throw new UnauthorizedError('Authentication required to access this resource');
+    }
+
+    if (ctx.role === 'admin' || ctx.isStaff) {
+      throw new ForbiddenError('Administrative accounts cannot be deleted via the customer portal');
+    }
+
+    const [user] = await db
+      .select({ id: authUsers.id, deletedAt: authUsers.deletedAt })
+      .from(authUsers)
+      .where(eq(authUsers.id, ctx.userId))
+      .limit(1);
+
+    if (!user) {
+      throw new NotFoundError('Customer', ctx.userId);
+    }
+
+    const wasAlreadyDeleted = Boolean(user.deletedAt);
+
+    // If not yet deactivated, deactivate database profile first
+    if (!wasAlreadyDeleted) {
+      await customersRepository.deleteCustomer(ctx.userId);
+    }
+
+    // Attempt identity provider revocation
+    let authRevoked = false;
+    let authErrorDetails: string | null = null;
+
+    if (process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      try {
+        const admin = createSupabaseAdminClient();
+        const { error } = await admin.auth.admin.deleteUser(ctx.userId);
+        if (error) {
+          const msg = error.message?.toLowerCase() || '';
+          if (error.status === 404 || msg.includes('not found') || msg.includes('user not found')) {
+            authRevoked = true;
+          } else {
+            authErrorDetails = error.message;
+            console.warn('[customers.service] Supabase auth credential deletion failed:', error.message);
+          }
+        } else {
+          authRevoked = true;
+        }
+      } catch (err) {
+        authErrorDetails = err instanceof Error ? err.message : 'Unknown error';
+        console.warn('[customers.service] Supabase auth credential deletion threw:', authErrorDetails);
+      }
+    } else {
+      authRevoked = false;
+    }
+
+    if (wasAlreadyDeleted) {
+      if (authRevoked) {
+        return {
+          deactivated: true,
+          authRevoked: true,
+          message: 'Account is already deactivated',
+        };
+      }
+      if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
+        return {
+          deactivated: true,
+          authRevoked: false,
+          message: 'Account is already deactivated; authentication credentials could not be revoked (service role key not configured).',
+        };
+      }
+      return {
+        deactivated: true,
+        authRevoked: false,
+        message: 'Account is already deactivated, but authentication credential revocation failed. Retrying may resolve this issue.',
+      };
+    }
+
+    // Newly deactivated profile
+    if (authRevoked) {
+      return {
+        deactivated: true,
+        authRevoked: true,
+        message: 'Account has been successfully deactivated',
+      };
+    }
+
+    if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      return {
+        deactivated: true,
+        authRevoked: false,
+        message: 'Account profile has been deactivated, but identity provider credentials could not be revoked because the service role key is not configured.',
+      };
+    }
+
+    return {
+      deactivated: true,
+      authRevoked: false,
+      message: 'Account profile has been deactivated, but authentication credential revocation failed. Retrying may resolve this issue.',
+    };
   }
 }
 

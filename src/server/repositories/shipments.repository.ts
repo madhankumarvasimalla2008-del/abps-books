@@ -126,6 +126,44 @@ export class ShipmentsRepository {
     return shipment || null;
   }
 
+  async findByOrderIdWithMilestones(orderId: string) {
+    const [shipment] = await db
+      .select({
+        id: shipments.id,
+        orderId: shipments.orderId,
+        orderNumber: orders.orderNumber,
+        trackingNumber: shipments.trackingNumber,
+        carrier: shipments.carrier,
+        status: shipments.status,
+        originBranchId: shipments.originBranchId,
+        branchName: branches.name,
+        destinationAddress: shipments.destinationAddress,
+        estimatedDeliveryDate: shipments.estimatedDeliveryDate,
+        actualDeliveryDate: shipments.actualDeliveryDate,
+        notes: shipments.notes,
+        createdAt: shipments.createdAt,
+        updatedAt: shipments.updatedAt,
+      })
+      .from(shipments)
+      .innerJoin(orders, eq(shipments.orderId, orders.id))
+      .leftJoin(branches, eq(shipments.originBranchId, branches.id))
+      .where(eq(shipments.orderId, orderId))
+      .limit(1);
+
+    if (!shipment) return null;
+
+    const milestones = await db
+      .select()
+      .from(shipmentMilestones)
+      .where(eq(shipmentMilestones.shipmentId, shipment.id))
+      .orderBy(desc(shipmentMilestones.occurredAt));
+
+    return {
+      ...shipment,
+      milestones,
+    };
+  }
+
   async findByTrackingNumber(trackingNumber: string) {
     const [shipment] = await db
       .select()
