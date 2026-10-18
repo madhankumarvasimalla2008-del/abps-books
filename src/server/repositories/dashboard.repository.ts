@@ -242,7 +242,7 @@ export class DashboardRepository {
       })
       .from(orders)
       .innerJoin(authUsers, eq(orders.userId, authUsers.id))
-      .innerJoin(branches, eq(orders.branchId, branches.id))
+      .leftJoin(branches, eq(orders.branchId, branches.id))
       .where(orderWhere)
       .orderBy(desc(orders.createdAt))
       .limit(5);

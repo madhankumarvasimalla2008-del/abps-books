@@ -653,10 +653,10 @@ export default function AdminOrderDetailPage({
 
             <div>
               <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
-                Branch
+                Branch / Fulfillment
               </span>
               <p className="font-bold text-slate-900 mt-0.5">
-                {order.branchName || 'Aditya Birla Public School Campus'}
+                {order.branchName || 'Direct / Independent Delivery'}
               </p>
               {order.branchCode && (
                 <span className="font-mono text-[10px] text-slate-500">

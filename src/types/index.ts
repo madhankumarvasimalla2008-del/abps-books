@@ -261,9 +261,9 @@ export interface Order {
   customerName: string;
   customerEmail: string;
   customerPhone: string;
-  branchId: string;
-  branchName: string;
-  branchCode: string;
+  branchId?: string;
+  branchName?: string;
+  branchCode?: string;
   items: OrderItem[];
   totalQuantity: number;
   subtotal: number;

@@ -83,7 +83,7 @@ describe('Phase 5.3 Business-Rule Overrides', () => {
         id: 'ord-123',
         orderNumber: input.orderNumber,
         userId: input.userId,
-        branchId: input.branchId,
+        branchId: input.branchId || null,
         status: 'Pending' as const,
         subtotalAmount: input.subtotalAmount.toFixed(2),
         discountAmount: input.discountAmount.toFixed(2),

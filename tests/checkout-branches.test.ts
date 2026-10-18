@@ -380,7 +380,7 @@ describe('Phase 1: Real Database Branches & Checkout Integration Suite', () => {
       assert.strictEqual(isValidUuid('12345'), false);
     });
 
-    it('rejects checkout validation when branch is unselected or uses mock ID', () => {
+    it('permits unselected branch for independent orders and rejects mock or unauthorized branch IDs', () => {
       const authorizedBranches: Branch[] = [
         mapApiBranchToFrontend({
           id: REAL_BRANCH_UUID_1,
@@ -394,8 +394,12 @@ describe('Phase 1: Real Database Branches & Checkout Integration Suite', () => {
       ];
 
       const validateBranchSelection = (branchId: string, authorized: Branch[]): string | undefined => {
-        if (!branchId || !isValidUuid(branchId)) {
-          return 'Please select a valid ABPS school branch for campus delivery';
+        if (!branchId) {
+          // Independent delivery without a school branch
+          return undefined;
+        }
+        if (!isValidUuid(branchId)) {
+          return 'Please select a valid ABPS school branch or clear the selection';
         }
         const isAuthorized = authorized.some((b) => b.id === branchId);
         if (!isAuthorized) {
@@ -404,16 +408,16 @@ describe('Phase 1: Real Database Branches & Checkout Integration Suite', () => {
         return undefined;
       };
 
-      // Empty branch
+      // Empty branch: allowed for independent delivery
       assert.strictEqual(
         validateBranchSelection('', authorizedBranches),
-        'Please select a valid ABPS school branch for campus delivery'
+        undefined
       );
 
-      // Mock branch ID 'b1'
+      // Mock branch ID 'b1': rejected
       assert.strictEqual(
         validateBranchSelection('b1', authorizedBranches),
-        'Please select a valid ABPS school branch for campus delivery'
+        'Please select a valid ABPS school branch or clear the selection'
       );
 
       // Valid UUID but unauthorized / not active
@@ -502,8 +506,8 @@ describe('Phase 1: Real Database Branches & Checkout Integration Suite', () => {
           if (!isValidUuid(userId)) {
             throw new Error('Please sign in with a verified account to place your delivery order.');
           }
-          if (!isValidUuid(branchId)) {
-            throw new Error('Please select a valid ABPS school branch for order fulfillment.');
+          if (branchId && !isValidUuid(branchId)) {
+            throw new Error('Please select a valid ABPS school branch or clear the branch selection.');
           }
           if (items.some((ci) => !isValidUuid(ci.id))) {
             throw new Error(
@@ -516,7 +520,7 @@ describe('Phase 1: Real Database Branches & Checkout Integration Suite', () => {
         return { type: 'demo_fallback_order' };
       };
 
-      // 1. In production, mock branch must throw actionable error
+      // 1. In production, invalid mock branch must throw actionable error
       assert.throws(
         () =>
           simulateOrderCreationGuard({
@@ -525,8 +529,17 @@ describe('Phase 1: Real Database Branches & Checkout Integration Suite', () => {
             branchId: 'b1',
             items: [{ id: REAL_PROD_UUID_1 }],
           }),
-        { message: 'Please select a valid ABPS school branch for order fulfillment.' }
+        { message: 'Please select a valid ABPS school branch or clear the branch selection.' }
       );
+
+      // 1b. Independent customer order without branchId qualifies for real server order
+      const independentResult = simulateOrderCreationGuard({
+        isProduction: true,
+        userId: REAL_USER_UUID,
+        branchId: null,
+        items: [{ id: REAL_PROD_UUID_1 }],
+      });
+      assert.strictEqual(independentResult.type, 'real_server_order');
 
       // 2. In production, unauthenticated customer must throw actionable error
       assert.throws(
@@ -565,7 +578,7 @@ describe('Phase 1: Real Database Branches & Checkout Integration Suite', () => {
             branchId: 'b1',
             items: [{ id: REAL_PROD_UUID_1 }],
           }),
-        { message: 'Please select a valid ABPS school branch for order fulfillment.' }
+        { message: 'Please select a valid ABPS school branch or clear the branch selection.' }
       );
 
       // 5. Valid order succeeds

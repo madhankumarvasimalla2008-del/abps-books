@@ -97,7 +97,7 @@ export function isRealOrderEligible(input: {
   items: Array<{ product?: { id: string } | null; productId?: string }>;
 }): boolean {
   if (!isValidUuid(input.userId)) return false;
-  if (!isValidUuid(input.branchId)) return false;
+  if (input.branchId && !isValidUuid(input.branchId)) return false;
   if (!input.items || input.items.length === 0) return false;
   return input.items.every((item) => {
     const pId = item.product?.id || item.productId;
@@ -347,9 +347,9 @@ export function mapApiOrderToFrontend(apiOrder: any): Order {
     customerName: apiOrder.customerName || 'ABPS Customer',
     customerEmail: apiOrder.customerEmail || 'coordinator@abps.edu',
     customerPhone: apiOrder.customerPhone || '02646-276000',
-    branchId: apiOrder.branchId || 'b1a2c3d4-0000-0000-0000-000000000001',
-    branchName: apiOrder.branchName || 'The Aditya Birla Public School, Kharach',
-    branchCode: apiOrder.branchCode || 'ABPS-KHA',
+    branchId: apiOrder.branchId || undefined,
+    branchName: apiOrder.branchName || (apiOrder.branchId ? undefined : 'Direct Delivery'),
+    branchCode: apiOrder.branchCode || undefined,
     items: mappedItems,
     totalQuantity,
     subtotal,
@@ -554,9 +554,9 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
 
       const orderId = `ORD-${Math.floor(100000 + Math.random() * 900000)}`;
       const orderNumber = `ABPS-ORD-2026-${Math.floor(1000 + Math.random() * 9000)}`;
-      const activeBranch =
-        MOCK_BRANCHES.find((b) => b.id === addressData.selectedBranchId) ||
-        MOCK_BRANCHES[0];
+      const activeBranch = addressData.selectedBranchId
+        ? MOCK_BRANCHES.find((b) => b.id === addressData.selectedBranchId)
+        : undefined;
 
       const fullStreet = [addressData.addressLine1, addressData.addressLine2]
         .filter(Boolean)
@@ -595,7 +595,7 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             userId: user!.id,
-            branchId: addressData.selectedBranchId,
+            branchId: addressData.selectedBranchId ? addressData.selectedBranchId : undefined,
             paymentMethod: mappedMethod,
             upiSubMethod: mappedMethod === 'UPI' ? upiSubMethod : undefined,
             upiApp: mappedMethod === 'UPI' && upiSubMethod === 'intent' ? upiApp : undefined,
@@ -644,8 +644,8 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
         if (!isValidUuid(user?.id)) {
           throw new Error('Please sign in with a verified account to place your delivery order.');
         }
-        if (!isValidUuid(addressData.selectedBranchId)) {
-          throw new Error('Please select a valid ABPS school branch for order fulfillment.');
+        if (addressData.selectedBranchId && !isValidUuid(addressData.selectedBranchId)) {
+          throw new Error('Please select a valid ABPS school branch or clear the branch selection.');
         }
         if (cart.items.some((ci) => !isValidUuid(ci.product?.id))) {
           throw new Error(
@@ -681,9 +681,9 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
         customerName: contactData.fullName,
         customerEmail: contactData.email,
         customerPhone: contactData.phone,
-        branchId: addressData.selectedBranchId || activeBranch.id,
-        branchName: activeBranch.name,
-        branchCode: activeBranch.code || 'ABPS-DEMO',
+        branchId: activeBranch ? (addressData.selectedBranchId || activeBranch.id) : undefined,
+        branchName: activeBranch ? activeBranch.name : 'Direct Delivery',
+        branchCode: activeBranch ? (activeBranch.code || 'ABPS-DEMO') : undefined,
         items: orderItems,
         totalQuantity: cart.totalItems,
         subtotal: cart.subtotal,

@@ -2,8 +2,19 @@ import { and, desc, eq, lte, sql } from 'drizzle-orm';
 import { db } from '@/db';
 import { inventory, inventoryMovements, products, branches } from '@/db/schema';
 import { AdjustInventoryInput, InventoryFilterInput, MovementFilterInput } from '../validation/inventory';
+import { BusinessRuleError } from '../errors';
+
+export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export class InventoryRepository {
+  private aggregateAndSortItems(items: Array<{ productId: string; quantity: number }>): Array<[string, number]> {
+    const aggregatedMap = new Map<string, number>();
+    for (const item of items) {
+      aggregatedMap.set(item.productId, (aggregatedMap.get(item.productId) || 0) + item.quantity);
+    }
+    return Array.from(aggregatedMap.entries()).sort(([a], [b]) => a.localeCompare(b));
+  }
+
   async findStock(branchId: string, productId: string) {
     const [row] = await db
       .select()
@@ -149,6 +160,7 @@ export class InventoryRepository {
         .select()
         .from(inventory)
         .where(and(eq(inventory.branchId, input.branchId), eq(inventory.productId, input.productId)))
+        .for('update')
         .limit(1);
 
       const previousQty = existing ? existing.quantityOnHand : 0;
@@ -209,6 +221,154 @@ export class InventoryRepository {
         newQuantity: newQty,
         movement,
       };
+    });
+  }
+
+  async reserveStockWithTx(
+    tx: DbTransaction,
+    branchId: string,
+    items: Array<{ productId: string; quantity: number }>
+  ) {
+    const sortedEntries = this.aggregateAndSortItems(items);
+
+    for (const [productId, quantity] of sortedEntries) {
+      const [stock] = await tx
+        .select()
+        .from(inventory)
+        .where(and(eq(inventory.branchId, branchId), eq(inventory.productId, productId)))
+        .for('update')
+        .limit(1);
+
+      const available = stock ? stock.quantityOnHand - stock.reservedQuantity : 0;
+      if (!stock || available < quantity) {
+        throw new BusinessRuleError(
+          `Insufficient available stock for product ${productId} at branch ${branchId}. Available: ${Math.max(0, available)}, requested: ${quantity}`
+        );
+      }
+
+      await tx
+        .update(inventory)
+        .set({
+          reservedQuantity: stock.reservedQuantity + quantity,
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(inventory.id, stock.id));
+    }
+
+    return true;
+  }
+
+  async reserveStockTx(branchId: string, items: Array<{ productId: string; quantity: number }>) {
+    return await db.transaction(async (tx) => {
+      return await this.reserveStockWithTx(tx, branchId, items);
+    });
+  }
+
+  async releaseStockReservationWithTx(
+    tx: DbTransaction,
+    branchId: string,
+    items: Array<{ productId: string; quantity: number }>
+  ) {
+    const sortedEntries = this.aggregateAndSortItems(items);
+
+    for (const [productId, quantity] of sortedEntries) {
+      const [stock] = await tx
+        .select()
+        .from(inventory)
+        .where(and(eq(inventory.branchId, branchId), eq(inventory.productId, productId)))
+        .for('update')
+        .limit(1);
+
+      if (stock) {
+        const newReserved = Math.max(0, stock.reservedQuantity - quantity);
+        await tx
+          .update(inventory)
+          .set({
+            reservedQuantity: newReserved,
+            updatedAt: new Date().toISOString(),
+          })
+          .where(eq(inventory.id, stock.id));
+      }
+    }
+
+    return true;
+  }
+
+  async releaseStockReservationTx(branchId: string, items: Array<{ productId: string; quantity: number }>) {
+    return await db.transaction(async (tx) => {
+      return await this.releaseStockReservationWithTx(tx, branchId, items);
+    });
+  }
+
+  async deductDispatchedStockWithTx(
+    tx: DbTransaction,
+    branchId: string,
+    items: Array<{ productId: string; quantity: number }>,
+    orderNumber: string,
+    performedBy?: string
+  ) {
+    const sortedEntries = this.aggregateAndSortItems(items);
+
+      for (const [productId, quantity] of sortedEntries) {
+        const [stock] = await tx
+          .select()
+          .from(inventory)
+          .where(and(eq(inventory.branchId, branchId), eq(inventory.productId, productId)))
+          .for('update')
+          .limit(1);
+
+        if (!stock) {
+          throw new BusinessRuleError(
+            `Cannot dispatch: inventory record not found for product ${productId} at branch ${branchId}`
+          );
+        }
+
+        const newOnHand = stock.quantityOnHand - quantity;
+        if (newOnHand < 0) {
+          throw new BusinessRuleError(
+            `Cannot dispatch: insufficient on-hand stock for product ${productId} at branch ${branchId}. On hand: ${stock.quantityOnHand}, required: ${quantity}`
+          );
+        }
+
+        const newReserved = Math.max(0, stock.reservedQuantity - quantity);
+
+        await tx
+          .update(inventory)
+          .set({
+            quantityOnHand: newOnHand,
+            reservedQuantity: newReserved,
+            updatedAt: new Date().toISOString(),
+          })
+          .where(eq(inventory.id, stock.id));
+
+        await tx
+          .insert(inventoryMovements)
+          .values({
+            inventoryId: stock.id,
+            branchId,
+            productId,
+            movementType: 'Outward (Order)',
+            quantity: -quantity,
+            previousQuantity: stock.quantityOnHand,
+            newQuantity: newOnHand,
+            referenceType: 'Order',
+            referenceId: orderNumber,
+            notes: `Dispatched for order ${orderNumber}`,
+            performedBy: performedBy || null,
+          });
+      }
+
+      return true;
+  }
+
+  async deductDispatchedStockTx(
+    branchId: string,
+    items: Array<{ productId: string; quantity: number }>,
+    orderNumber: string,
+    performedBy?: string
+  ) {
+    return await db.transaction(async (tx) => {
+      return await this.deductDispatchedStockWithTx(tx, branchId, items, orderNumber, performedBy);
     });
   }
 }

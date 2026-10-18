@@ -1,6 +1,7 @@
 import { ordersRepository, CreateOrderTxInput } from '../repositories/orders.repository';
 import { productsRepository } from '../repositories/products.repository';
 import { branchesRepository } from '../repositories/branches.repository';
+import { inventoryService } from './inventory.service';
 import { CreateOrderInput, OrderFilterInput, UpdateOrderStatusInput } from '../validation/orders';
 import { BusinessRuleError, ForbiddenError, NotFoundError } from '../errors';
 import { AuthContext } from '../auth/types';
@@ -9,8 +10,12 @@ export class OrdersService {
   async listOrders(filters: OrderFilterInput, ctx?: AuthContext) {
     if (ctx && ctx.role === 'customer') {
       filters.userId = ctx.userId;
-    } else if (ctx && (ctx.role === 'branch_admin' || ctx.role === 'warehouse') && ctx.branchId) {
-      filters.branchId = ctx.branchId;
+    } else if (ctx && (ctx.role === 'branch_admin' || ctx.role === 'warehouse')) {
+      if (ctx.branchId) {
+        filters.branchId = ctx.branchId;
+      } else {
+        filters.branchId = '00000000-0000-0000-0000-000000000000';
+      }
     }
     return await ordersRepository.findMany(filters);
   }
@@ -28,8 +33,7 @@ export class OrdersService {
     if (
       ctx &&
       (ctx.role === 'branch_admin' || ctx.role === 'warehouse') &&
-      ctx.branchId &&
-      order.branchId !== ctx.branchId
+      (!ctx.branchId || order.branchId !== ctx.branchId)
     ) {
       throw new ForbiddenError('You do not have permission to view orders for this branch');
     }
@@ -38,9 +42,11 @@ export class OrdersService {
   }
 
   async createOrder(input: CreateOrderInput, ctx?: AuthContext) {
-    const branch = await branchesRepository.findById(input.branchId);
-    if (!branch) {
-      throw new NotFoundError('Branch', input.branchId);
+    if (input.branchId) {
+      const branch = await branchesRepository.findById(input.branchId);
+      if (!branch) {
+        throw new NotFoundError('Branch', input.branchId);
+      }
     }
 
     let subtotalAmount = 0;
@@ -55,7 +61,7 @@ export class OrdersService {
 
       if (product.status === 'discontinued' || product.status === 'out_of_stock') {
         throw new BusinessRuleError(
-          `Product "${product.title}" is currently unavailable (${product.status.replace('_', ' ')})`
+          `Product "${product.title}" is currently unavailable (${product.status.replace(/_/g, ' ')})`
         );
       }
 
@@ -102,7 +108,7 @@ export class OrdersService {
     const txInput: CreateOrderTxInput = {
       orderNumber,
       userId: input.userId,
-      branchId: input.branchId,
+      branchId: input.branchId || null,
       subtotalAmount,
       discountAmount: totalDiscountAmount,
       shippingFee,
@@ -133,8 +139,7 @@ export class OrdersService {
     if (
       ctx &&
       (ctx.role === 'branch_admin' || ctx.role === 'warehouse') &&
-      ctx.branchId &&
-      order.branchId !== ctx.branchId
+      (!ctx.branchId || order.branchId !== ctx.branchId)
     ) {
       throw new ForbiddenError('You do not have permission to update orders for this branch');
     }
@@ -142,8 +147,9 @@ export class OrdersService {
     // State machine check
     const currentStatus = order.status;
     const targetStatus = input.status;
+    const targetBranchId = input.branchId || order.branchId;
 
-    if (currentStatus === targetStatus) {
+    if (currentStatus === targetStatus && (!input.branchId || input.branchId === order.branchId)) {
       return order;
     }
 
@@ -155,12 +161,60 @@ export class OrdersService {
       throw new BusinessRuleError('Delivered orders cannot be moved back to previous statuses');
     }
 
+    // Business rule: Independent orders must be assigned a verified dispatch branch before confirmation or fulfillment
+    const isMovingToConfirmedOrProcessing = targetStatus === 'Confirmed' || targetStatus === 'Processing' || targetStatus === 'Packed';
+    if (!targetBranchId && (isMovingToConfirmedOrProcessing || targetStatus === 'Shipped')) {
+      throw new BusinessRuleError('Independent orders must be assigned a verified dispatch branch before confirmation or fulfillment');
+    }
+
+    // If branchId is being newly assigned or changed, verify that branch exists
+    if (input.branchId && input.branchId !== order.branchId) {
+      if (ctx && ctx.role !== 'admin') {
+        throw new ForbiddenError('Only central administrators can assign or reassign dispatch branches');
+      }
+      const branch = await branchesRepository.findById(input.branchId);
+      if (!branch) {
+        throw new NotFoundError('Branch', input.branchId);
+      }
+    }
+
     const updated = await ordersRepository.updateStatus(
       orderId,
       targetStatus,
       currentStatus,
       ctx?.userId || input.changedById,
-      input.notes
+      input.notes,
+      input.branchId,
+      ctx
+    );
+
+    return updated;
+  }
+
+  async assignFulfillmentBranch(orderId: string, branchId: string, ctx?: AuthContext) {
+    if (ctx && ctx.role !== 'admin') {
+      throw new ForbiddenError('Only central administrators can assign fulfillment branches');
+    }
+
+    const order = await ordersRepository.findById(orderId);
+    if (!order) {
+      throw new NotFoundError('Order', orderId);
+    }
+
+    if (['Shipped', 'Out for Delivery', 'Delivered', 'Cancelled'].includes(order.status)) {
+      throw new BusinessRuleError(`Cannot assign fulfillment branch to an order in status ${order.status}`);
+    }
+
+    const branch = await branchesRepository.findById(branchId);
+    if (!branch) {
+      throw new NotFoundError('Branch', branchId);
+    }
+
+    const updated = await ordersRepository.assignFulfillmentBranchTx(
+      orderId,
+      branchId,
+      ctx?.userId,
+      ctx
     );
 
     return updated;

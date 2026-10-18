@@ -1,19 +1,27 @@
 import { inventoryRepository } from '../repositories/inventory.repository';
 import { AdjustInventoryInput, InventoryFilterInput, MovementFilterInput } from '../validation/inventory';
-import { BusinessRuleError, NotFoundError } from '../errors';
+import { BusinessRuleError, ForbiddenError, NotFoundError } from '../errors';
 import { AuthContext } from '../auth/types';
 
 export class InventoryService {
   async listInventory(filters: InventoryFilterInput, ctx?: AuthContext) {
-    if (ctx && (ctx.role === 'branch_admin' || ctx.role === 'warehouse') && ctx.branchId) {
-      filters.branchId = ctx.branchId;
+    if (ctx && (ctx.role === 'branch_admin' || ctx.role === 'warehouse')) {
+      if (ctx.branchId) {
+        filters.branchId = ctx.branchId;
+      } else {
+        filters.branchId = '00000000-0000-0000-0000-000000000000';
+      }
     }
     return await inventoryRepository.findMany(filters);
   }
 
   async listMovements(filters: MovementFilterInput, ctx?: AuthContext) {
-    if (ctx && (ctx.role === 'branch_admin' || ctx.role === 'warehouse') && ctx.branchId) {
-      filters.branchId = ctx.branchId;
+    if (ctx && (ctx.role === 'branch_admin' || ctx.role === 'warehouse')) {
+      if (ctx.branchId) {
+        filters.branchId = ctx.branchId;
+      } else {
+        filters.branchId = '00000000-0000-0000-0000-000000000000';
+      }
     }
     return await inventoryRepository.findMovements(filters);
   }
@@ -24,6 +32,12 @@ export class InventoryService {
   }
 
   async adjustStock(input: AdjustInventoryInput, ctx?: AuthContext) {
+    if (ctx && (ctx.role === 'branch_admin' || ctx.role === 'warehouse')) {
+      if (!ctx.branchId || input.branchId !== ctx.branchId) {
+        throw new ForbiddenError('You do not have permission to adjust inventory for another branch');
+      }
+    }
+
     try {
       return await inventoryRepository.adjustStockTx({
         ...input,
@@ -61,6 +75,43 @@ export class InventoryService {
     }
 
     return true;
+  }
+
+  async reserveStock(branchId: string, items: Array<{ productId: string; quantity: number }>) {
+    try {
+      return await inventoryRepository.reserveStockTx(branchId, items);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Stock reservation failed';
+      throw new BusinessRuleError(msg);
+    }
+  }
+
+  async releaseReservation(branchId: string, items: Array<{ productId: string; quantity: number }>) {
+    try {
+      return await inventoryRepository.releaseStockReservationTx(branchId, items);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Releasing stock reservation failed';
+      throw new BusinessRuleError(msg);
+    }
+  }
+
+  async deductDispatchedStock(
+    branchId: string,
+    items: Array<{ productId: string; quantity: number }>,
+    orderNumber: string,
+    performedBy?: string
+  ) {
+    try {
+      return await inventoryRepository.deductDispatchedStockTx(
+        branchId,
+        items,
+        orderNumber,
+        performedBy
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Dispatch stock deduction failed';
+      throw new BusinessRuleError(msg);
+    }
   }
 }
 

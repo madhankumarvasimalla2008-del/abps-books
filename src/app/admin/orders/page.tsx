@@ -65,7 +65,7 @@ export default function AdminOrdersPage() {
           (order.orderNumber && order.orderNumber.toLowerCase().includes(q)) ||
           (order.customerName && order.customerName.toLowerCase().includes(q)) ||
           (order.customerEmail && order.customerEmail.toLowerCase().includes(q)) ||
-          (order.branchName && order.branchName.toLowerCase().includes(q)) ||
+          ((order.branchName || 'direct delivery').toLowerCase().includes(q)) ||
           (order.poNumber && order.poNumber.toLowerCase().includes(q)) ||
           (order.schoolPoNumber && order.schoolPoNumber.toLowerCase().includes(q)) ||
           (order.trackingNumber && order.trackingNumber.toLowerCase().includes(q));
@@ -73,7 +73,11 @@ export default function AdminOrdersPage() {
         const matchStatus = selectedStatus === 'all' || order.status === selectedStatus;
         const matchPayment =
           selectedPaymentStatus === 'all' || order.paymentStatus === selectedPaymentStatus;
-        const matchBranch = selectedBranch === 'all' || order.branchName === selectedBranch;
+        const matchBranch =
+          selectedBranch === 'all' ||
+          (selectedBranch === 'direct'
+            ? !order.branchId || order.branchName === 'Direct Delivery'
+            : order.branchName === selectedBranch);
 
         return matchSearch && matchStatus && matchPayment && matchBranch;
       })
@@ -280,7 +284,8 @@ export default function AdminOrdersPage() {
               className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white transition-all text-slate-700"
               aria-label="Filter by school branch"
             >
-              <option value="all">All ABPS Branches ({branches.length})</option>
+              <option value="all">All Orders / Branches</option>
+              <option value="direct">Direct Delivery (No Branch)</option>
               {branches.map((b) => (
                 <option key={b} value={b}>
                   {b}
@@ -482,7 +487,7 @@ export default function AdminOrdersPage() {
                       {/* Customer & Branch */}
                       <td className="py-3.5 px-3 align-top">
                         <p className="font-semibold text-slate-900 leading-snug">
-                          {order.branchName || 'ABPS Main Branch'}
+                          {order.branchName || 'Direct Delivery'}
                         </p>
                         <div className="text-[11px] text-slate-500 mt-0.5">
                           <span>{order.customerName}</span>

@@ -106,11 +106,12 @@ export default function CheckoutPage() {
     }
   }, [user]);
 
-  // Sync assigned branch from database when authorized branches load
+  // Sync assigned branch for staff only; do not auto-force school campus for independent customers
   useEffect(() => {
     if (user && authorizedBranches.length > 0) {
       setAddressData((prev) => {
-        const matchingBranch = user.branchId
+        const isStaff = user.role === 'branch_admin' || user.role === 'warehouse';
+        const matchingBranch = isStaff && user.branchId
           ? authorizedBranches.find((b) => b.id === user.branchId)
           : undefined;
 
@@ -252,13 +253,15 @@ export default function CheckoutPage() {
       cErrors.phone = 'Please enter a valid 10-digit mobile number';
     }
 
-    // Validate Branch Selection: Real database UUID is required for order fulfillment
-    if (!addressData.selectedBranchId || !isValidUuid(addressData.selectedBranchId)) {
-      aErrors.selectedBranchId = 'Please select a valid ABPS school branch for campus delivery';
-    } else {
-      const isAuthorized = authorizedBranches.some((b) => b.id === addressData.selectedBranchId);
-      if (!isAuthorized) {
-        aErrors.selectedBranchId = 'Selected school branch is not active or authorized for your account';
+    // Optional Branch Selection: Only validate if a branch is explicitly selected
+    if (addressData.selectedBranchId) {
+      if (!isValidUuid(addressData.selectedBranchId)) {
+        aErrors.selectedBranchId = 'Please select a valid ABPS school branch or clear the selection';
+      } else {
+        const isAuthorized = authorizedBranches.some((b) => b.id === addressData.selectedBranchId);
+        if (!isAuthorized) {
+          aErrors.selectedBranchId = 'Selected school branch is not active or authorized for your account';
+        }
       }
     }
 
@@ -338,8 +341,9 @@ export default function CheckoutPage() {
       if (paymentMethod === 'Manual Payment') {
         // Offline/Institutional order can route straight to confirmation
         clearCart();
+        const branchParam = newOrder.branchName ? `&branch=${encodeURIComponent(newOrder.branchName)}` : '';
         router.push(
-          `/orders/confirmation?orderId=${encodeURIComponent(newOrder.id)}&branch=${encodeURIComponent(newOrder.branchName)}`
+          `/orders/confirmation?orderId=${encodeURIComponent(newOrder.id)}${branchParam}`
         );
       } else {
         // Launch live interactive payment processing simulation modal
@@ -355,8 +359,11 @@ export default function CheckoutPage() {
   const handlePaymentSuccess = (confirmedOrder: Order) => {
     setIsPaymentModalOpen(false);
     clearCart();
+    const branchParam = confirmedOrder.branchName
+      ? `&branch=${encodeURIComponent(confirmedOrder.branchName)}`
+      : '';
     router.push(
-      `/orders/confirmation?orderId=${encodeURIComponent(confirmedOrder.id)}&branch=${encodeURIComponent(confirmedOrder.branchName)}`
+      `/orders/confirmation?orderId=${encodeURIComponent(confirmedOrder.id)}${branchParam}`
     );
   };
 

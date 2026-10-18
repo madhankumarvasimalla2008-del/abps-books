@@ -22,7 +22,7 @@ export default function AdminInvoicesPage() {
   const invoices = MOCK_ORDERS.map((o, idx) => ({
     id: `INV-2026-${(idx + 101).toString()}`,
     orderId: o.id,
-    branchName: o.branchName,
+    branchName: o.branchName || 'Direct Delivery',
     date: new Date(o.createdAt).toLocaleDateString('en-IN'),
     subtotal: o.totalAmount + o.discountAmount,
     discount: o.discountAmount,

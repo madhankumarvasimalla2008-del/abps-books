@@ -155,11 +155,8 @@ export const CheckoutAddressForm: React.FC<CheckoutAddressFormProps> = ({
     if (branchesError) {
       return [{ value: '', label: 'Unable to load school branches' }];
     }
-    if (activeBranches.length === 0) {
-      return [{ value: '', label: 'No school branches available' }];
-    }
     return [
-      { value: '', label: 'Select an ABPS school branch...' },
+      { value: '', label: 'None — Deliver directly to my personal address' },
       ...activeBranches.map((b) => ({
         value: b.id,
         label: `${b.name} (${b.city}, ${b.state})`,
@@ -290,22 +287,17 @@ export const CheckoutAddressForm: React.FC<CheckoutAddressFormProps> = ({
           </div>
         )}
 
-        {!isBranchesLoading && !branchesError && activeBranches.length === 0 && (
-          <div
-            role="status"
-            className="p-3 bg-amber-50 border border-amber-200 text-amber-900 rounded-sm text-xs flex items-center gap-2 shadow-xs"
-          >
-            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>No active school branches available at this time. Please enter delivery address manually or contact support.</span>
-          </div>
-        )}
-
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2 p-3 bg-[#FAF8F3] rounded-sm border border-[#DDDCD3]">
           <div className="flex items-center gap-2">
             <Building2 className="w-4 h-4 text-[#28657A] shrink-0" />
-            <span className="text-xs font-semibold text-[#142C43]">
-              Prefill address from branch:
-            </span>
+            <div>
+              <span className="text-xs font-semibold text-[#142C43] block">
+                School Branch Affiliation (Optional):
+              </span>
+              <span className="text-[10px] text-[#61717B]">
+                Deliver to an ABPS campus or leave unselected for personal home delivery
+              </span>
+            </div>
             {isBranchesLoading && (
               <span className="text-[11px] text-[#526570] flex items-center gap-1 ml-1">
                 <Loader2 className="w-3 h-3 animate-spin text-[#28657A]" />

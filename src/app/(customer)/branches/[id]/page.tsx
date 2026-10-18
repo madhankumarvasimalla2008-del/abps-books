@@ -23,7 +23,7 @@ export default function BranchDetailPage({ params }: { params: Promise<{ id: str
   const branch = MOCK_BRANCHES.find((b) => b.id === resolvedParams.id) || MOCK_BRANCHES[0];
 
   const branchOrders = MOCK_ORDERS.filter(
-    (o) => o.branchId === branch.id || o.branchName.includes(branch.city)
+    (o) => o.branchId === branch.id || (o.branchName && o.branchName.includes(branch.city))
   );
 
   const recommendedBooks = MOCK_PRODUCTS.slice(0, 4);

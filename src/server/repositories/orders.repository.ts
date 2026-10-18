@@ -9,13 +9,38 @@ import {
   products,
   branches,
   authUsers,
+  inventory,
 } from '@/db/schema';
 import { OrderFilterInput } from '../validation/orders';
+import { inventoryRepository } from './inventory.repository';
+import { BusinessRuleError, ForbiddenError, NotFoundError } from '../errors';
+import { AuthContext } from '../auth/types';
+
+export type OrderStatus =
+  | 'Pending'
+  | 'Confirmed'
+  | 'Processing'
+  | 'Packed'
+  | 'Shipped'
+  | 'Out for Delivery'
+  | 'Delivered'
+  | 'Cancelled';
+
+export const ALLOWED_STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+  Pending: ['Confirmed', 'Processing', 'Packed', 'Cancelled'],
+  Confirmed: ['Processing', 'Packed', 'Shipped', 'Cancelled'],
+  Processing: ['Packed', 'Shipped', 'Cancelled'],
+  Packed: ['Shipped', 'Cancelled'],
+  Shipped: ['Out for Delivery', 'Delivered', 'Cancelled'],
+  'Out for Delivery': ['Delivered', 'Cancelled'],
+  Delivered: [],
+  Cancelled: [],
+};
 
 export interface CreateOrderTxInput {
   orderNumber: string;
   userId: string;
-  branchId: string;
+  branchId?: string | null;
   subtotalAmount: number;
   discountAmount: number;
   shippingFee: number;
@@ -121,7 +146,7 @@ export class OrdersRepository {
       })
       .from(orders)
       .innerJoin(authUsers, eq(orders.userId, authUsers.id))
-      .innerJoin(branches, eq(orders.branchId, branches.id))
+      .leftJoin(branches, eq(orders.branchId, branches.id))
       .where(whereClause)
       .orderBy(sortOrder(orders.createdAt))
       .limit(pageSize)
@@ -169,7 +194,7 @@ export class OrdersRepository {
       })
       .from(orders)
       .innerJoin(authUsers, eq(orders.userId, authUsers.id))
-      .innerJoin(branches, eq(orders.branchId, branches.id))
+      .leftJoin(branches, eq(orders.branchId, branches.id))
       .where(eq(orders.id, id))
       .limit(1);
 
@@ -232,7 +257,7 @@ export class OrdersRepository {
         .values({
           orderNumber: input.orderNumber,
           userId: input.userId,
-          branchId: input.branchId,
+          branchId: input.branchId || null,
           status: 'Pending',
           paymentStatus: 'Pending',
           paymentMethod: input.paymentMethod,
@@ -298,16 +323,253 @@ export class OrdersRepository {
 
   async updateStatus(
     orderId: string,
-    newStatus: 'Pending' | 'Confirmed' | 'Processing' | 'Packed' | 'Shipped' | 'Out for Delivery' | 'Delivered' | 'Cancelled',
-    previousStatus?: 'Pending' | 'Confirmed' | 'Processing' | 'Packed' | 'Shipped' | 'Out for Delivery' | 'Delivered' | 'Cancelled',
+    newStatus: OrderStatus,
+    previousStatus?: OrderStatus,
     changedById?: string,
-    notes?: string
+    notes?: string,
+    newBranchId?: string | null,
+    ctx?: AuthContext
   ) {
     return await db.transaction(async (tx) => {
+      // 1. Lock the order row with SELECT ... FOR UPDATE before evaluating current status
+      const [order] = await tx
+        .select()
+        .from(orders)
+        .where(eq(orders.id, orderId))
+        .for('update')
+        .limit(1);
+
+      if (!order) {
+        throw new NotFoundError('Order', orderId);
+      }
+
+      // 2. Authorization checks under lock
+      if (ctx) {
+        if (ctx.role === 'customer') {
+          throw new ForbiddenError('Customers cannot update order status');
+        }
+        if (
+          (ctx.role === 'branch_admin' || ctx.role === 'warehouse') &&
+          (!ctx.branchId || order.branchId !== ctx.branchId)
+        ) {
+          throw new ForbiddenError('You do not have permission to update orders for this branch');
+        }
+        if (newBranchId !== undefined && newBranchId !== order.branchId && ctx.role !== 'admin') {
+          throw new ForbiddenError('Only central administrators can assign or reassign dispatch branches');
+        }
+      }
+
+      // 3. Current status re-read under the lock
+      const currentStatus = order.status as OrderStatus;
+      const effectiveBranchId = newBranchId !== undefined ? newBranchId : order.branchId;
+
+      // 4. Repeated request for already-achieved status is handled safely without duplicate inventory movements or history records
+      if (currentStatus === newStatus && (newBranchId === undefined || newBranchId === order.branchId)) {
+        return order;
+      }
+
+      // 5. Legal status transitions validated server-side
+      if (currentStatus === 'Cancelled') {
+        throw new BusinessRuleError('Cannot update a cancelled order');
+      }
+
+      if (currentStatus === 'Delivered') {
+        throw new BusinessRuleError('Delivered orders cannot be moved back to previous statuses');
+      }
+
+      const allowedNext = ALLOWED_STATUS_TRANSITIONS[currentStatus];
+      if (!allowedNext || !allowedNext.includes(newStatus)) {
+        throw new BusinessRuleError(`Invalid status transition from ${currentStatus} to ${newStatus}`);
+      }
+
+      // 6. Branch validation if newly assigned
+      if (newBranchId && newBranchId !== order.branchId) {
+        const [branch] = await tx
+          .select()
+          .from(branches)
+          .where(eq(branches.id, newBranchId))
+          .limit(1);
+        if (!branch) {
+          throw new NotFoundError('Branch', newBranchId);
+        }
+      }
+
+      // 7. Independent order check: Require verified real fulfillment branch before confirmation or fulfillment
+      const isMovingToFulfillment = ['Confirmed', 'Processing', 'Packed', 'Shipped'].includes(newStatus);
+      if (!effectiveBranchId && isMovingToFulfillment) {
+        throw new BusinessRuleError('Independent orders must be assigned a verified dispatch branch before confirmation or fulfillment');
+      }
+
+      // 8. Order items for required inventory reservation, deduction, or release
+      const items = await tx
+        .select()
+        .from(orderItems)
+        .where(eq(orderItems.orderId, orderId));
+
+      // 9. Atomic inventory operations
+      // A. Reserve stock when moving from Pending to Confirmed/Processing/Packed
+      const wasPending = currentStatus === 'Pending';
+      const isConfirming = wasPending && ['Confirmed', 'Processing', 'Packed'].includes(newStatus);
+      if (isConfirming && effectiveBranchId && items.length > 0) {
+        await inventoryRepository.reserveStockWithTx(
+          tx,
+          effectiveBranchId,
+          items.map((i) => ({ productId: i.productId, quantity: i.quantity }))
+        );
+      }
+
+      // B. Deduct on-hand stock and release matching reservation on Shipped
+      if (newStatus === 'Shipped' && effectiveBranchId && items.length > 0) {
+        await inventoryRepository.deductDispatchedStockWithTx(
+          tx,
+          effectiveBranchId,
+          items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+          order.orderNumber,
+          changedById || ctx?.userId
+        );
+      }
+
+      // C. Release stock reservation on Cancelled only if order had one
+      const hadReservedStock = ['Confirmed', 'Processing', 'Packed'].includes(currentStatus);
+      if (newStatus === 'Cancelled' && hadReservedStock && order.branchId && items.length > 0) {
+        await inventoryRepository.releaseStockReservationWithTx(
+          tx,
+          order.branchId,
+          items.map((i) => ({ productId: i.productId, quantity: i.quantity }))
+        );
+      }
+
+      // 10. Order update
+      const updateData: Record<string, unknown> = {
+        status: newStatus,
+        updatedAt: new Date().toISOString(),
+      };
+      if (newBranchId !== undefined) {
+        updateData.branchId = newBranchId;
+      }
+
+      const [updated] = await tx
+        .update(orders)
+        .set(updateData)
+        .where(eq(orders.id, orderId))
+        .returning();
+
+      if (!updated) return null;
+
+      // 11. Status history insertion
+      await tx.insert(orderStatusHistory).values({
+        orderId,
+        previousStatus: currentStatus,
+        newStatus,
+        changedById: changedById || ctx?.userId || null,
+        notes: notes || null,
+      });
+
+      return updated;
+    });
+  }
+
+  async assignFulfillmentBranchTx(
+    orderId: string,
+    branchId: string,
+    changedById?: string,
+    ctx?: AuthContext
+  ) {
+    return await db.transaction(async (tx) => {
+      // 1. Lock the order row with SELECT ... FOR UPDATE before evaluating
+      const [order] = await tx
+        .select()
+        .from(orders)
+        .where(eq(orders.id, orderId))
+        .for('update')
+        .limit(1);
+
+      if (!order) {
+        throw new NotFoundError('Order', orderId);
+      }
+
+      // 2. Central-admin-only assignment
+      if (ctx && ctx.role !== 'admin') {
+        throw new ForbiddenError('Only central administrators can assign fulfillment branches');
+      }
+
+      // 3. Status validation
+      if (['Shipped', 'Out for Delivery', 'Delivered', 'Cancelled'].includes(order.status)) {
+        throw new BusinessRuleError(`Cannot assign fulfillment branch to an order in status ${order.status}`);
+      }
+
+      // 4. Repeated assignment / idempotency check
+      if (order.branchId === branchId) {
+        return order;
+      }
+
+      // 5. Validate destination branch exists
+      const [destBranch] = await tx
+        .select()
+        .from(branches)
+        .where(eq(branches.id, branchId))
+        .limit(1);
+
+      if (!destBranch) {
+        throw new NotFoundError('Branch', branchId);
+      }
+
+      // 6. Fetch items
+      const items = await tx
+        .select()
+        .from(orderItems)
+        .where(eq(orderItems.orderId, orderId));
+
+      const hadReservedStock = ['Confirmed', 'Processing', 'Packed'].includes(order.status);
+
+      if (items.length > 0) {
+        if (hadReservedStock) {
+          // Reserve sufficient stock at destination BEFORE releasing original reservation, all within same tx
+          await inventoryRepository.reserveStockWithTx(
+            tx,
+            branchId,
+            items.map((i) => ({ productId: i.productId, quantity: i.quantity }))
+          );
+
+          // If original branch exists, release original reservation
+          if (order.branchId) {
+            await inventoryRepository.releaseStockReservationWithTx(
+              tx,
+              order.branchId,
+              items.map((i) => ({ productId: i.productId, quantity: i.quantity }))
+            );
+          }
+        } else {
+          // If order is Pending (no reservation yet), verify destination has sufficient stock available
+          const aggregatedMap = new Map<string, number>();
+          for (const item of items) {
+            aggregatedMap.set(item.productId, (aggregatedMap.get(item.productId) || 0) + item.quantity);
+          }
+          const sortedEntries = Array.from(aggregatedMap.entries()).sort(([a], [b]) => a.localeCompare(b));
+
+          for (const [productId, quantity] of sortedEntries) {
+            const [stock] = await tx
+              .select()
+              .from(inventory)
+              .where(and(eq(inventory.branchId, branchId), eq(inventory.productId, productId)))
+              .for('update')
+              .limit(1);
+
+            const available = stock ? stock.quantityOnHand - stock.reservedQuantity : 0;
+            if (!stock || available < quantity) {
+              throw new BusinessRuleError(
+                `Insufficient available stock for product ${productId} at destination branch ${destBranch.name}. Available: ${Math.max(0, available)}, requested: ${quantity}`
+              );
+            }
+          }
+        }
+      }
+
+      // 7. Update order's branch
       const [updated] = await tx
         .update(orders)
         .set({
-          status: newStatus,
+          branchId,
           updatedAt: new Date().toISOString(),
         })
         .where(eq(orders.id, orderId))
@@ -315,16 +577,21 @@ export class OrdersRepository {
 
       if (!updated) return null;
 
+      // 8. Insert status history
       await tx.insert(orderStatusHistory).values({
         orderId,
-        previousStatus: previousStatus || null,
-        newStatus,
-        changedById: changedById || null,
-        notes: notes || null,
+        previousStatus: order.status,
+        newStatus: order.status,
+        changedById: changedById || ctx?.userId || null,
+        notes: `Assigned dispatch branch: ${destBranch.name}`,
       });
 
       return updated;
     });
+  }
+
+  async updateBranch(orderId: string, branchId: string, changedById?: string, notes?: string) {
+    return await this.assignFulfillmentBranchTx(orderId, branchId, changedById);
   }
 
   async updatePaymentStatus(

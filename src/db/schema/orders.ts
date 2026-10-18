@@ -8,7 +8,7 @@ export const orders = pgTable('orders', {
   id: uuid('id').defaultRandom().primaryKey(),
   orderNumber: varchar('order_number', { length: 50 }).notNull().unique(),
   userId: uuid('user_id').notNull().references(() => authUsers.id, { onDelete: 'restrict' }),
-  branchId: uuid('branch_id').notNull().references(() => branches.id, { onDelete: 'restrict' }),
+  branchId: uuid('branch_id').references(() => branches.id, { onDelete: 'set null' }),
   status: orderStatusEnum('status').default('Pending').notNull(),
   paymentStatus: paymentStatusEnum('payment_status').default('Pending').notNull(),
   paymentMethod: paymentMethodEnum('payment_method'),

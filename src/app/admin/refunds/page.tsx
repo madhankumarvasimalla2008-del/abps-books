@@ -84,7 +84,7 @@ export default function AdminRefundsPage() {
       id: crnId,
       orderId: ord.id,
       orderNumber: ord.orderNumber || ord.id,
-      branchName: ord.branchName,
+      branchName: ord.branchName || 'Direct Delivery',
       date: new Date().toLocaleDateString('en-IN', {
         day: 'numeric',
         month: 'short',
