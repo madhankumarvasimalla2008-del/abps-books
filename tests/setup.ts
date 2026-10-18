@@ -9,6 +9,10 @@ if (fs.existsSync(envLocalPath)) {
 }
 dotenv.config();
 
+if (process.env.TEST_DATABASE_URL) {
+  process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+}
+
 if (!process.env.DATABASE_URL) {
   process.env.DATABASE_URL = 'postgresql://postgres:postgres@localhost:5432/abps_books_test';
 }
