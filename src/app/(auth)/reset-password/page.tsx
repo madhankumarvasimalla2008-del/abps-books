@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { useAuth } from '@/context/AuthContext';
 import { supabaseBrowser } from '@/lib/supabase/client';
+import { getErrorMessage } from '@/lib/errors';
 
 function formatResetPasswordError(message: string): string {
   const lower = (message || '').toLowerCase();
@@ -257,12 +258,13 @@ export default function ResetPasswordPage() {
           }
         }
       }
-    } catch (err: any) {
-      console.error('[ResetPassword] Unexpected error during password update:', err?.message || 'Unknown error');
+    } catch (err) {
+      const message = getErrorMessage(err);
+      console.error('[ResetPassword] Unexpected error during password update:', message || 'Unknown error');
       if (isMountedRef.current) {
         setErrorMessage(
-          err?.message
-            ? formatResetPasswordError(err.message)
+          message
+            ? formatResetPasswordError(message)
             : 'An unexpected error occurred while updating your password. Please try again.'
         );
         setStatus('ready');

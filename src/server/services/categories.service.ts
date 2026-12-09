@@ -4,13 +4,15 @@ import { CategoryFilterInput, CreateCategoryInput, UpdateCategoryInput } from '.
 import { ConflictError, NotFoundError } from '../errors';
 
 export class CategoriesService {
-  async listCategories(filters: CategoryFilterInput) {
-    return await categoriesRepository.findMany(filters);
+  async listCategories(filters: CategoryFilterInput, options: { publicOnly?: boolean } = {}) {
+    // Customers only ever see active categories, whatever isActive filter they send.
+    const effective = options.publicOnly ? { ...filters, isActive: true } : filters;
+    return await categoriesRepository.findMany(effective);
   }
 
-  async getCategoryById(id: string) {
+  async getCategoryById(id: string, options: { publicOnly?: boolean } = {}) {
     const category = await categoriesRepository.findById(id);
-    if (!category) {
+    if (!category || (options.publicOnly && category.isActive !== true)) {
       throw new NotFoundError('Category', id);
     }
     return category;

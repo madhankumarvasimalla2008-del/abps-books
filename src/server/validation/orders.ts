@@ -46,7 +46,7 @@ export const orderShippingAddressInputSchema = z.object({
 
 export const createOrderSchema = z.object({
   userId: z.string().uuid('Valid customer user ID is required'),
-  branchId: z.string().uuid('Valid branch ID is required'),
+  branchId: z.string().uuid('Valid branch ID must be a UUID').optional().nullable(),
   items: z.array(orderItemInputSchema).min(1, 'At least one item is required'),
   shippingAddress: orderShippingAddressInputSchema,
   paymentMethod: paymentMethodSchema.default('Manual Payment'),
@@ -61,6 +61,7 @@ export const updateOrderStatusSchema = z.object({
   status: orderStatusSchema,
   notes: z.string().trim().optional(),
   changedById: z.string().uuid().optional(),
+  branchId: z.string().uuid('Valid branch ID must be a UUID').optional().nullable(),
 });
 
 export const orderFilterSchema = baseFilterSchema.extend({

@@ -1,8 +1,17 @@
 'use client';
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { usePathname } from 'next/navigation';
 import { Product, GradeLevel, Subject } from '@/types';
 import { MOCK_PRODUCTS } from '@/data/mockData';
+import {
+  ApiResult,
+  CatalogLoadState,
+  canUseDemoFixtures,
+  requestCatalogApi,
+  resolveCatalogLoad,
+  toList,
+} from '@/lib/catalog-client';
 
 export interface CreateProductInput {
   title: string;
@@ -39,23 +48,70 @@ export interface UpdateProductInput extends Partial<CreateProductInput> {
   lowStockThreshold?: number;
 }
 
+export interface ProductMutationResult {
+  success: boolean;
+  product?: Product;
+  error?: string;
+}
+
 interface ProductContextType {
   products: Product[];
   getProduct: (id: string) => Product | undefined;
-  addProduct: (input: CreateProductInput) => Product;
-  updateProduct: (id: string, updates: UpdateProductInput) => boolean;
-  toggleProductStatus: (id: string) => boolean;
-  deleteProduct: (id: string) => boolean;
+  /** Loads a single product from the API (used when it is not in the loaded list). */
+  fetchProduct: (id: string) => Promise<ApiResult<Product>>;
+  addProduct: (input: CreateProductInput) => Promise<ProductMutationResult>;
+  updateProduct: (id: string, updates: UpdateProductInput) => Promise<ProductMutationResult>;
+  toggleProductStatus: (id: string) => Promise<ProductMutationResult>;
+  deleteProduct: (id: string) => Promise<ProductMutationResult>;
   isInitialized: boolean;
   isLoading: boolean;
   error: string | null;
+  /** True only when development fixtures are being shown instead of live data. */
+  isDemoData: boolean;
   refreshProducts: () => Promise<void>;
   resetToDefaults: () => void;
 }
 
 const ProductContext = createContext<ProductContextType | undefined>(undefined);
 
-function mapApiProductToFrontend(item: any): Product {
+/** Product fields as returned by /api/products (numeric columns may arrive as strings). */
+export interface ApiProduct {
+  id: string;
+  title: string;
+  isbn: string;
+  sku: string;
+  publisher: string;
+  author?: string | null;
+  edition?: string | null;
+  academicYear?: string | null;
+  grade?: string | null;
+  subject?: string | null;
+  categoryName?: string | null;
+  category?: string | null;
+  categoryId?: string | null;
+  mrp?: number | string | null;
+  sellingPrice?: number | string | null;
+  bulkDiscountPercent?: number | string | null;
+  bulkThreshold?: number | string | null;
+  stockQuantity?: number | string | null;
+  reservedQuantity?: number | string | null;
+  lowStockThreshold?: number | string | null;
+  description?: string | null;
+  coverImageUrl?: string | null;
+  coverImage?: string | null;
+  language?: string | null;
+  pages?: number | string | null;
+  weightGrams?: number | string | null;
+  isFeatured?: boolean | null;
+  featured?: boolean | null;
+  status?: Product['status'] | null;
+  isAbpsApproved?: boolean | null;
+  abpsApproved?: boolean | null;
+}
+
+export function mapApiProductToFrontend(raw: unknown): Product {
+  // API JSON boundary: the payload is trusted to follow the documented /api/products shape.
+  const item = raw as ApiProduct;
   return {
     id: item.id,
     title: item.title,
@@ -93,49 +149,124 @@ function mapApiProductToFrontend(item: any): Product {
   };
 }
 
+const DEMO_READ_ONLY_ERROR =
+  'The demo catalogue is read-only. Connect the database to create or edit products.';
+
+/** Placeholder cover used by the admin form; never sent to the API (it is not a URL). */
+const PLACEHOLDER_COVER = '/file.svg';
+
+export function buildCreateProductPayload(input: CreateProductInput): Record<string, unknown> {
+  const cover = input.coverImageUrl || input.coverImage;
+  return {
+    title: input.title.trim(),
+    isbn: input.isbn.trim(),
+    sku: input.sku.trim().toUpperCase(),
+    categoryId: input.categoryId,
+    publisher: input.publisher.trim(),
+    author: input.author.trim() || 'Editorial Board',
+    edition: input.edition.trim() || '2026 Revised',
+    academicYear: input.academicYear.trim() || '2026-27',
+    grade: input.grade,
+    subject: input.subject,
+    description: input.description.trim(),
+    coverImageUrl: cover && cover !== PLACEHOLDER_COVER ? cover : undefined,
+    language: input.language || 'English',
+    pages: input.pages ? Number(input.pages) : undefined,
+    weightGrams: input.weightGrams ? Number(input.weightGrams) : undefined,
+    mrp: Number(input.mrp),
+    sellingPrice: Number(input.sellingPrice),
+    bulkDiscountPercent: Number(input.bulkDiscountPercent || 0),
+    bulkThreshold: Number(input.bulkThreshold || 25),
+    isFeatured: input.isFeatured ?? input.featured ?? false,
+    isAbpsApproved: input.isAbpsApproved ?? input.abpsApproved ?? true,
+    status: input.status || 'in_stock',
+  };
+}
+
+export function buildUpdateProductPayload(updates: UpdateProductInput): Record<string, unknown> {
+  const payload: Record<string, unknown> = {};
+  if (updates.title !== undefined) payload.title = updates.title;
+  if (updates.isbn !== undefined) payload.isbn = updates.isbn;
+  if (updates.sku !== undefined) payload.sku = updates.sku;
+  if (updates.publisher !== undefined) payload.publisher = updates.publisher;
+  if (updates.author !== undefined) payload.author = updates.author;
+  if (updates.edition !== undefined) payload.edition = updates.edition;
+  if (updates.academicYear !== undefined) payload.academicYear = updates.academicYear;
+  if (updates.grade !== undefined) payload.grade = updates.grade;
+  if (updates.subject !== undefined) payload.subject = updates.subject;
+  if (updates.categoryId !== undefined) payload.categoryId = updates.categoryId;
+  if (updates.mrp !== undefined) payload.mrp = Number(updates.mrp);
+  if (updates.sellingPrice !== undefined) payload.sellingPrice = Number(updates.sellingPrice);
+  if (updates.bulkDiscountPercent !== undefined)
+    payload.bulkDiscountPercent = Number(updates.bulkDiscountPercent);
+  if (updates.bulkThreshold !== undefined) payload.bulkThreshold = Number(updates.bulkThreshold);
+  if (updates.description !== undefined) payload.description = updates.description;
+  const cover = updates.coverImageUrl || updates.coverImage;
+  if (cover && cover !== PLACEHOLDER_COVER) payload.coverImageUrl = cover;
+  if (updates.language !== undefined) payload.language = updates.language;
+  if (updates.pages !== undefined) payload.pages = Number(updates.pages);
+  if (updates.weightGrams !== undefined) payload.weightGrams = Number(updates.weightGrams);
+  if (updates.featured !== undefined || updates.isFeatured !== undefined) {
+    payload.isFeatured = updates.isFeatured ?? updates.featured;
+  }
+  if (updates.abpsApproved !== undefined || updates.isAbpsApproved !== undefined) {
+    payload.isAbpsApproved = updates.isAbpsApproved ?? updates.abpsApproved;
+  }
+  if (updates.status !== undefined) payload.status = updates.status;
+  return payload;
+}
+
+async function fetchProductList(scopeQuery: string): Promise<CatalogLoadState<Product>> {
+  const res = await requestCatalogApi(`/api/products?pageSize=100${scopeQuery}`, {
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    console.warn('Product catalogue request failed:', res.error);
+  }
+  return resolveCatalogLoad<Product>(
+    res.ok ? { ok: true, items: toList(res.data).map(mapApiProductToFrontend) } : res,
+    MOCK_PRODUCTS,
+    canUseDemoFixtures()
+  );
+}
+
 export function ProductProvider({ children }: { children: React.ReactNode }) {
-  const [products, setProducts] = useState<Product[]>(MOCK_PRODUCTS);
+  // Admin screens request the staff catalogue view (includes products awaiting approval);
+  // every other screen gets the customer-visible catalogue.
+  const pathname = usePathname();
+  const scope = pathname?.startsWith('/admin') ? 'admin' : 'public';
+  const scopeQuery = scope === 'admin' ? '&scope=admin' : '';
+
+  const [products, setProducts] = useState<Product[]>([]);
   const [isInitialized, setIsInitialized] = useState(false);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [isDemoData, setIsDemoData] = useState(false);
+
+  const applyProductLoad = useCallback((state: CatalogLoadState<Product>) => {
+    setProducts(state.items);
+    setError(state.error);
+    setIsDemoData(state.isDemoData);
+    setIsLoading(false);
+    setIsInitialized(true);
+  }, []);
 
   const fetchProducts = useCallback(async () => {
     setIsLoading(true);
     setError(null);
-    try {
-      const response = await fetch('/api/products?pageSize=100');
-      if (!response.ok) {
-        throw new Error(`Failed to fetch products: ${response.statusText}`);
-      }
-      const json = await response.json();
-      const rawList = json?.data || (Array.isArray(json) ? json : []);
-      if (Array.isArray(rawList) && rawList.length > 0) {
-        const mapped = rawList.map(mapApiProductToFrontend);
-        setProducts(mapped);
-      } else {
-        // Fallback in development if DB table is unpopulated
-        if (process.env.NODE_ENV !== 'production') {
-          setProducts(MOCK_PRODUCTS);
-        } else {
-          setProducts([]);
-        }
-      }
-    } catch (err: any) {
-      console.warn('Product fetch fallback triggered:', err.message);
-      setError(err.message || 'Error loading products');
-      // In development, keep mock data available without crashing UI
-      if (process.env.NODE_ENV !== 'production') {
-        setProducts(MOCK_PRODUCTS);
-      }
-    } finally {
-      setIsLoading(false);
-      setIsInitialized(true);
-    }
-  }, []);
+    applyProductLoad(await fetchProductList(scopeQuery));
+  }, [scopeQuery, applyProductLoad]);
 
+  // When the catalogue scope changes, mark the reload as started during render; fetch in the effect.
+  const [loadedScope, setLoadedScope] = useState(scopeQuery);
+  if (scopeQuery !== loadedScope) {
+    setLoadedScope(scopeQuery);
+    setIsLoading(true);
+    setError(null);
+  }
   useEffect(() => {
-    fetchProducts();
-  }, [fetchProducts]);
+    fetchProductList(scopeQuery).then(applyProductLoad);
+  }, [scopeQuery, applyProductLoad]);
 
   const getProduct = useCallback(
     (id: string): Product | undefined => {
@@ -144,229 +275,90 @@ export function ProductProvider({ children }: { children: React.ReactNode }) {
     [products]
   );
 
-  const addProduct = useCallback(
-    (input: CreateProductInput): Product => {
-      const newId = `p-${Date.now()}`;
-      const newProduct: Product = {
-        id: newId,
-        title: input.title.trim(),
-        isbn: input.isbn.trim(),
-        sku: input.sku.trim().toUpperCase(),
-        publisher: input.publisher.trim(),
-        author: input.author.trim() || 'Editorial Board',
-        edition: input.edition.trim() || '2026 Revised',
-        academicYear: input.academicYear.trim() || '2026-27',
-        grade: input.grade,
-        subject: input.subject,
-        category: input.category || 'Textbooks',
-        categoryId: input.categoryId || '',
-        mrp: Number(input.mrp),
-        sellingPrice: Number(input.sellingPrice),
-        bulkDiscountPercent: Number(input.bulkDiscountPercent || 0),
-        bulkThreshold: Number(input.bulkThreshold || 25),
-        stockQuantity: 0,
-        reservedQuantity: 0,
-        lowStockThreshold: 50,
-        description: input.description.trim() || '',
-        coverImage: input.coverImageUrl || input.coverImage || '/file.svg',
-        language: input.language || 'English',
-        pages: input.pages ? Number(input.pages) : 250,
-        weightGrams: input.weightGrams ? Number(input.weightGrams) : 400,
-        featured: input.isFeatured ?? input.featured ?? false,
-        status: input.status || 'in_stock',
-        abpsApproved: input.isAbpsApproved ?? input.abpsApproved ?? true,
-      };
-
-      // Optimistically update local state
-      setProducts((prev) => [newProduct, ...prev]);
-
-      // Fire backend mutation if valid category UUID is available
-      if (input.categoryId && input.categoryId.includes('-')) {
-        fetch('/api/products', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title: newProduct.title,
-            isbn: newProduct.isbn,
-            sku: newProduct.sku,
-            categoryId: input.categoryId,
-            publisher: newProduct.publisher,
-            author: newProduct.author,
-            edition: newProduct.edition,
-            academicYear: newProduct.academicYear,
-            grade: newProduct.grade,
-            subject: newProduct.subject,
-            description: newProduct.description,
-            coverImageUrl: newProduct.coverImage,
-            language: newProduct.language,
-            pages: newProduct.pages,
-            weightGrams: newProduct.weightGrams,
-            mrp: newProduct.mrp,
-            sellingPrice: newProduct.sellingPrice,
-            bulkDiscountPercent: newProduct.bulkDiscountPercent,
-            bulkThreshold: newProduct.bulkThreshold,
-            isFeatured: newProduct.featured,
-            isAbpsApproved: newProduct.abpsApproved,
-            status: newProduct.status,
-          }),
-        })
-          .then((res) => {
-            if (res.ok) {
-              return res.json().then((data) => {
-                if (data?.data?.id) {
-                  setProducts((prev) =>
-                    prev.map((p) =>
-                      p.id === newProduct.id ? mapApiProductToFrontend(data.data) : p
-                    )
-                  );
-                }
-              });
-            }
-          })
-          .catch((err) => {
-            console.warn('Backend product creation notice:', err);
-          });
-      }
-
-      return newProduct;
+  const fetchProduct = useCallback(
+    async (id: string): Promise<ApiResult<Product>> => {
+      const query = scope === 'admin' ? '?scope=admin' : '';
+      const res = await requestCatalogApi(`/api/products/${encodeURIComponent(id)}${query}`, {
+        cache: 'no-store',
+      });
+      return res.ok ? { ok: true, data: mapApiProductToFrontend(res.data) } : res;
     },
-    []
+    [scope]
   );
 
-  const updateProduct = useCallback(
-    (id: string, updates: UpdateProductInput): boolean => {
-      let found = false;
-      setProducts((prev) =>
-        prev.map((item) => {
-          if (item.id === id) {
-            found = true;
-            return {
-              ...item,
-              ...updates,
-              mrp: updates.mrp !== undefined ? Number(updates.mrp) : item.mrp,
-              sellingPrice:
-                updates.sellingPrice !== undefined ? Number(updates.sellingPrice) : item.sellingPrice,
-              bulkDiscountPercent:
-                updates.bulkDiscountPercent !== undefined
-                  ? Number(updates.bulkDiscountPercent)
-                  : item.bulkDiscountPercent,
-              bulkThreshold:
-                updates.bulkThreshold !== undefined
-                  ? Number(updates.bulkThreshold)
-                  : item.bulkThreshold,
-              pages: updates.pages !== undefined ? Number(updates.pages) : item.pages,
-              weightGrams:
-                updates.weightGrams !== undefined
-                  ? Number(updates.weightGrams)
-                  : item.weightGrams,
-            };
-          }
-          return item;
-        })
-      );
-
-      // Fire backend mutation if valid ID
-      if (id.includes('-')) {
-        const payload: Record<string, unknown> = {};
-        if (updates.title !== undefined) payload.title = updates.title;
-        if (updates.isbn !== undefined) payload.isbn = updates.isbn;
-        if (updates.sku !== undefined) payload.sku = updates.sku;
-        if (updates.publisher !== undefined) payload.publisher = updates.publisher;
-        if (updates.author !== undefined) payload.author = updates.author;
-        if (updates.edition !== undefined) payload.edition = updates.edition;
-        if (updates.academicYear !== undefined) payload.academicYear = updates.academicYear;
-        if (updates.grade !== undefined) payload.grade = updates.grade;
-        if (updates.subject !== undefined) payload.subject = updates.subject;
-        if (updates.categoryId !== undefined) payload.categoryId = updates.categoryId;
-        if (updates.mrp !== undefined) payload.mrp = Number(updates.mrp);
-        if (updates.sellingPrice !== undefined) payload.sellingPrice = Number(updates.sellingPrice);
-        if (updates.bulkDiscountPercent !== undefined)
-          payload.bulkDiscountPercent = Number(updates.bulkDiscountPercent);
-        if (updates.bulkThreshold !== undefined)
-          payload.bulkThreshold = Number(updates.bulkThreshold);
-        if (updates.description !== undefined) payload.description = updates.description;
-        if (updates.coverImageUrl !== undefined || updates.coverImage !== undefined) {
-          payload.coverImageUrl = updates.coverImageUrl || updates.coverImage;
-        }
-        if (updates.language !== undefined) payload.language = updates.language;
-        if (updates.pages !== undefined) payload.pages = Number(updates.pages);
-        if (updates.weightGrams !== undefined) payload.weightGrams = Number(updates.weightGrams);
-        if (updates.featured !== undefined || updates.isFeatured !== undefined) {
-          payload.isFeatured = updates.isFeatured ?? updates.featured;
-        }
-        if (updates.abpsApproved !== undefined || updates.isAbpsApproved !== undefined) {
-          payload.isAbpsApproved = updates.isAbpsApproved ?? updates.abpsApproved;
-        }
-        if (updates.status !== undefined) payload.status = updates.status;
-
-        fetch(`/api/products/${encodeURIComponent(id)}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }).catch((err) => {
-          console.warn('Backend product update notice:', err);
-        });
-      }
-
-      return found;
+  // Mutations are server-authoritative: local state only changes after the API confirms the
+  // write, and the stored record returned by the API replaces any local copy.
+  const addProduct = useCallback(
+    async (input: CreateProductInput): Promise<ProductMutationResult> => {
+      if (isDemoData) return { success: false, error: DEMO_READ_ONLY_ERROR };
+      const res = await requestCatalogApi('/api/products', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildCreateProductPayload(input)),
+      });
+      if (!res.ok) return { success: false, error: res.error };
+      const saved = mapApiProductToFrontend({
+        ...(res.data as object),
+        categoryName: input.category,
+      });
+      setProducts((prev) => [saved, ...prev.filter((p) => p.id !== saved.id)]);
+      return { success: true, product: saved };
     },
-    []
+    [isDemoData]
+  );
+
+  const applySavedProduct = useCallback((id: string, data: unknown): Product | undefined => {
+    let saved: Product | undefined;
+    setProducts((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        // PUT returns the raw row (no joined category name); keep the known name unless the
+        // category itself changed, in which case the next refresh supplies it.
+        saved = mapApiProductToFrontend({ categoryName: item.category, ...(data as object) });
+        return saved;
+      })
+    );
+    return saved;
+  }, []);
+
+  const updateProduct = useCallback(
+    async (id: string, updates: UpdateProductInput): Promise<ProductMutationResult> => {
+      if (isDemoData) return { success: false, error: DEMO_READ_ONLY_ERROR };
+      const res = await requestCatalogApi(`/api/products/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildUpdateProductPayload(updates)),
+      });
+      if (!res.ok) return { success: false, error: res.error };
+      const saved = applySavedProduct(id, res.data);
+      if (updates.categoryId !== undefined) void fetchProducts();
+      return { success: true, product: saved ?? mapApiProductToFrontend(res.data) };
+    },
+    [isDemoData, applySavedProduct, fetchProducts]
   );
 
   const toggleProductStatus = useCallback(
-    (id: string): boolean => {
-      let found = false;
-      let newStatus: Product['status'] = 'in_stock';
-
-      setProducts((prev) =>
-        prev.map((item) => {
-          if (item.id === id) {
-            found = true;
-            newStatus = item.status === 'discontinued' ? 'in_stock' : 'discontinued';
-            return { ...item, status: newStatus };
-          }
-          return item;
-        })
-      );
-
-      if (id.includes('-')) {
-        fetch(`/api/products/${encodeURIComponent(id)}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ status: newStatus }),
-        }).catch((err) => {
-          console.warn('Backend product status toggle notice:', err);
-        });
-      }
-
-      return found;
+    async (id: string): Promise<ProductMutationResult> => {
+      const current = products.find((p) => p.id === id);
+      if (!current) return { success: false, error: 'Product not found.' };
+      const status = current.status === 'discontinued' ? 'in_stock' : 'discontinued';
+      return updateProduct(id, { status });
     },
-    []
+    [products, updateProduct]
   );
 
-  const deleteProduct = useCallback((id: string): boolean => {
-    let found = false;
-    setProducts((prev) => {
-      const next = prev.filter((item) => {
-        if (item.id === id) {
-          found = true;
-          return false;
-        }
-        return true;
-      });
-      return next;
-    });
-
-    if (id.includes('-')) {
-      fetch(`/api/products/${encodeURIComponent(id)}`, {
+  const deleteProduct = useCallback(
+    async (id: string): Promise<ProductMutationResult> => {
+      if (isDemoData) return { success: false, error: DEMO_READ_ONLY_ERROR };
+      const res = await requestCatalogApi(`/api/products/${encodeURIComponent(id)}`, {
         method: 'DELETE',
-      }).catch((err) => {
-        console.warn('Backend product delete notice:', err);
       });
-    }
-
-    return found;
-  }, []);
+      if (!res.ok) return { success: false, error: res.error };
+      setProducts((prev) => prev.filter((item) => item.id !== id));
+      return { success: true };
+    },
+    [isDemoData]
+  );
 
   const resetToDefaults = useCallback(() => {
     fetchProducts();
@@ -377,6 +369,7 @@ export function ProductProvider({ children }: { children: React.ReactNode }) {
       value={{
         products,
         getProduct,
+        fetchProduct,
         addProduct,
         updateProduct,
         toggleProductStatus,
@@ -384,6 +377,7 @@ export function ProductProvider({ children }: { children: React.ReactNode }) {
         isInitialized,
         isLoading,
         error,
+        isDemoData,
         refreshProducts: fetchProducts,
         resetToDefaults,
       }}

@@ -3,9 +3,11 @@ import { productsService } from '@/server/services/products.service';
 import { createProductSchema, productFilterSchema } from '@/server/validation/products';
 import { extractAuthContext, requireAuth, requireRole } from '@/server/auth/guard';
 import { handleApiError, paginatedResponse, successResponse } from '@/server/utils/api-response';
+import { resolveCatalogScope } from '@/server/services/catalog-visibility';
 
 export async function GET(req: NextRequest) {
   try {
+    const scope = await resolveCatalogScope(req);
     const { searchParams } = new URL(req.url);
     const rawParams = {
       search: searchParams.get('search') || undefined,
@@ -20,10 +22,11 @@ export async function GET(req: NextRequest) {
       pageSize: searchParams.get('pageSize') || undefined,
       sortBy: searchParams.get('sortBy') || undefined,
       sortOrder: searchParams.get('sortOrder') || undefined,
+      isAbpsApproved: searchParams.get('isAbpsApproved') || undefined,
     };
 
     const filters = productFilterSchema.parse(rawParams);
-    const result = await productsService.listProducts(filters);
+    const result = await productsService.listProducts(filters, { publicOnly: scope === 'public' });
     return paginatedResponse(result);
   } catch (error) {
     return handleApiError(error);

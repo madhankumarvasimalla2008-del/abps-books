@@ -13,7 +13,7 @@ import { CheckoutContactForm, ContactData, ContactErrors } from '@/components/cu
 import { CheckoutAddressForm, AddressData, AddressErrors } from '@/components/customer/checkout/CheckoutAddressForm';
 import { CheckoutOrderReview } from '@/components/customer/checkout/CheckoutOrderReview';
 import { CheckoutPaymentMethod } from '@/components/customer/checkout/CheckoutPaymentMethod';
-import { CheckoutSummary } from '@/components/customer/checkout/CheckoutSummary';
+import { CheckoutSummary, CheckoutQuote } from '@/components/customer/checkout/CheckoutSummary';
 import { CheckoutValidation } from '@/components/customer/checkout/CheckoutValidation';
 import { CheckoutEmptyState } from '@/components/customer/checkout/CheckoutEmptyState';
 import { PaymentProcessingModal } from '@/components/customer/checkout/PaymentProcessingModal';
@@ -95,6 +95,40 @@ export default function CheckoutPage() {
     (item) => !isValidUuid(item.product.id)
   );
 
+  // Server-calculated order summary (same pricing the order will be stored with)
+  const quoteKey = cart.items.map((i) => `${i.product.id}:${i.quantity}`).join(',');
+  const canQuote = Boolean(user) && !hasDemoProducts && quoteKey !== '';
+  const [quoteResult, setQuoteResult] = useState<{ key: string; data?: CheckoutQuote; error?: string } | null>(null);
+  const currentQuote = canQuote && quoteResult?.key === quoteKey ? quoteResult : null;
+  const quote = currentQuote?.data ?? null;
+  const quoteError = currentQuote?.error ?? null;
+  const isQuoteLoading = canQuote && !currentQuote;
+
+  useEffect(() => {
+    if (!canQuote) return;
+    const controller = new AbortController();
+    fetch('/api/orders/quote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        items: quoteKey.split(',').map((entry) => {
+          const [productId, quantity] = entry.split(':');
+          return { productId, quantity: Number(quantity) };
+        }),
+      }),
+    })
+      .then(async (res) => {
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json?.error?.message || 'Could not confirm prices. Please try again.');
+        setQuoteResult({ key: quoteKey, data: json.data });
+      })
+      .catch((err: Error) => {
+        if (err.name !== 'AbortError') setQuoteResult({ key: quoteKey, error: err.message });
+      });
+    return () => controller.abort();
+  }, [quoteKey, canQuote]);
+
   // Sync contact details with auth user on load
   useEffect(() => {
     if (user) {
@@ -106,11 +140,12 @@ export default function CheckoutPage() {
     }
   }, [user]);
 
-  // Sync assigned branch from database when authorized branches load
+  // Sync assigned branch for staff only; do not auto-force school campus for independent customers
   useEffect(() => {
     if (user && authorizedBranches.length > 0) {
       setAddressData((prev) => {
-        const matchingBranch = user.branchId
+        const isStaff = user.role === 'branch_admin' || user.role === 'warehouse';
+        const matchingBranch = isStaff && user.branchId
           ? authorizedBranches.find((b) => b.id === user.branchId)
           : undefined;
 
@@ -252,13 +287,15 @@ export default function CheckoutPage() {
       cErrors.phone = 'Please enter a valid 10-digit mobile number';
     }
 
-    // Validate Branch Selection: Real database UUID is required for order fulfillment
-    if (!addressData.selectedBranchId || !isValidUuid(addressData.selectedBranchId)) {
-      aErrors.selectedBranchId = 'Please select a valid ABPS school branch for campus delivery';
-    } else {
-      const isAuthorized = authorizedBranches.some((b) => b.id === addressData.selectedBranchId);
-      if (!isAuthorized) {
-        aErrors.selectedBranchId = 'Selected school branch is not active or authorized for your account';
+    // Optional Branch Selection: Only validate if a branch is explicitly selected
+    if (addressData.selectedBranchId) {
+      if (!isValidUuid(addressData.selectedBranchId)) {
+        aErrors.selectedBranchId = 'Please select a valid ABPS school branch or clear the selection';
+      } else {
+        const isAuthorized = authorizedBranches.some((b) => b.id === addressData.selectedBranchId);
+        if (!isAuthorized) {
+          aErrors.selectedBranchId = 'Selected school branch is not active or authorized for your account';
+        }
       }
     }
 
@@ -338,8 +375,9 @@ export default function CheckoutPage() {
       if (paymentMethod === 'Manual Payment') {
         // Offline/Institutional order can route straight to confirmation
         clearCart();
+        const branchParam = newOrder.branchName ? `&branch=${encodeURIComponent(newOrder.branchName)}` : '';
         router.push(
-          `/orders/confirmation?orderId=${encodeURIComponent(newOrder.id)}&branch=${encodeURIComponent(newOrder.branchName)}`
+          `/orders/confirmation?orderId=${encodeURIComponent(newOrder.id)}${branchParam}`
         );
       } else {
         // Launch live interactive payment processing simulation modal
@@ -355,8 +393,11 @@ export default function CheckoutPage() {
   const handlePaymentSuccess = (confirmedOrder: Order) => {
     setIsPaymentModalOpen(false);
     clearCart();
+    const branchParam = confirmedOrder.branchName
+      ? `&branch=${encodeURIComponent(confirmedOrder.branchName)}`
+      : '';
     router.push(
-      `/orders/confirmation?orderId=${encodeURIComponent(confirmedOrder.id)}&branch=${encodeURIComponent(confirmedOrder.branchName)}`
+      `/orders/confirmation?orderId=${encodeURIComponent(confirmedOrder.id)}${branchParam}`
     );
   };
 
@@ -486,6 +527,9 @@ export default function CheckoutPage() {
         <div className="md:col-span-4">
           <CheckoutSummary
             cart={cart}
+            quote={quote}
+            isQuoteLoading={isQuoteLoading}
+            quoteError={quoteError}
             isSubmitting={isSubmitting}
             hasErrors={hasInvalidItems || hasDemoProducts}
             onSubmit={handlePlaceOrder}

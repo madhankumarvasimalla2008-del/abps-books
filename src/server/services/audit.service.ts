@@ -1,3 +1,4 @@
+import { assertBranchAccess, resolveBranchScope } from '../auth/guard';
 import { auditRepository } from '../repositories/audit.repository';
 import { AuditLogFilterInput, CreateAuditLogInput } from '../validation/audit';
 import { ForbiddenError, NotFoundError, UnauthorizedError } from '../errors';
@@ -110,16 +111,8 @@ export class AuditService {
       throw new ForbiddenError('Customers are not permitted to access audit logs');
     }
 
-    // Branch scoping for branch admins and warehouse staff
-    if (ctx.role === 'branch_admin' || ctx.role === 'warehouse') {
-      if (!ctx.branchId) {
-        throw new ForbiddenError('Branch-scoped user has no assigned branch');
-      }
-      if (filters.branchId && filters.branchId !== ctx.branchId) {
-        throw new ForbiddenError('Branch staff cannot view audit logs for other branches');
-      }
-      filters.branchId = ctx.branchId;
-    }
+    // Branch-scoped staff (incl. sales) see only their branch; no assignment → denied.
+    filters.branchId = resolveBranchScope(ctx, filters.branchId, 'Branch staff cannot view audit logs for other branches') ?? filters.branchId;
 
     return await auditRepository.findMany(filters);
   }
@@ -141,12 +134,8 @@ export class AuditService {
       throw new NotFoundError('AuditLog', id);
     }
 
-    // Branch staff can only inspect logs belonging to their assigned branch
-    if (ctx.role === 'branch_admin' || ctx.role === 'warehouse') {
-      if (log.branchId && log.branchId !== ctx.branchId) {
-        throw new ForbiddenError('Branch staff cannot access audit logs from other branches');
-      }
-    }
+    // Branch staff can only inspect logs of their own branch (not global, branch-less logs)
+    assertBranchAccess(ctx, log.branchId, 'Branch staff cannot access audit logs from other branches');
 
     return log;
   }

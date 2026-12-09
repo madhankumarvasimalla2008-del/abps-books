@@ -15,10 +15,13 @@ import {
   UPISubMethod,
   SupportedUPIApp,
 } from '@/types';
-import { MOCK_ORDERS, MOCK_BRANCHES, MOCK_PRODUCTS, createMockTimeline } from '@/data/mockData';
+import { MOCK_ORDERS, MOCK_BRANCHES, createMockTimeline } from '@/data/mockData';
+import { useProducts } from './ProductContext';
 import { useCart } from './CartContext';
 import { useTransactions } from './TransactionContext';
-import { useAuth } from './AuthContext';
+import { useAuth, useDataAccess } from './AuthContext';
+import { getErrorMessage } from '@/lib/errors';
+import { useHydrated } from '@/lib/use-hydrated';
 
 export interface CreateOrderInput {
   cart: Cart;
@@ -97,7 +100,7 @@ export function isRealOrderEligible(input: {
   items: Array<{ product?: { id: string } | null; productId?: string }>;
 }): boolean {
   if (!isValidUuid(input.userId)) return false;
-  if (!isValidUuid(input.branchId)) return false;
+  if (input.branchId && !isValidUuid(input.branchId)) return false;
   if (!input.items || input.items.length === 0) return false;
   return input.items.every((item) => {
     const pId = item.product?.id || item.productId;
@@ -228,7 +231,81 @@ function normalizePaymentMethod(methodStr: string): PaymentMethod {
   }
 }
 
-export function mapApiOrderToFrontend(apiOrder: any): Order {
+/** Order line as returned by the orders API (amounts are decimal strings). */
+interface ApiOrderItem {
+  id?: string | null;
+  productId: string;
+  titleSnapshot?: string | null;
+  title?: string | null;
+  productTitle?: string | null;
+  skuSnapshot?: string | null;
+  sku?: string | null;
+  isbnSnapshot?: string | null;
+  isbn?: string | null;
+  grade?: OrderItem['grade'] | null;
+  subject?: OrderItem['subject'] | null;
+  publisherSnapshot?: string | null;
+  publisher?: string | null;
+  unitPrice?: string | null;
+  totalPrice?: string | null;
+  quantity?: number | null;
+}
+
+interface ApiOrderAddress {
+  id?: string | null;
+  recipientName?: string | null;
+  recipientPhone?: string | null;
+  addressLine1?: string | null;
+  addressLine2?: string | null;
+  landmark?: string | null;
+  city?: string | null;
+  state?: string | null;
+  pincode?: string | null;
+}
+
+interface ApiOrderStatusHistory {
+  newStatus: string;
+  notes?: string | null;
+  createdAt?: string | null;
+}
+
+/** Order as returned by the orders API. */
+export interface ApiOrder {
+  id: string;
+  orderNumber: string;
+  userId?: string | null;
+  customerName?: string | null;
+  customerEmail?: string | null;
+  customerPhone?: string | null;
+  branchId?: string | null;
+  branchName?: string | null;
+  branchCode?: string | null;
+  subtotalAmount?: string | null;
+  discountAmount?: string | null;
+  shippingFee?: string | null;
+  taxAmount?: string | null;
+  totalAmount?: string | null;
+  status?: OrderStatus | null;
+  paymentStatus?: Order['paymentStatus'] | null;
+  paymentMethod?: string | null;
+  upiSubMethod?: Order['upiSubMethod'];
+  upiApp?: Order['upiApp'];
+  paymentReference?: string;
+  trackingNumber?: string | null;
+  customerNotes?: string | null;
+  notes?: string | null;
+  poNumber?: string | null;
+  schoolPoNumber?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  items?: ApiOrderItem[] | null;
+  shippingAddress?: ApiOrderAddress | null;
+  statusHistory?: ApiOrderStatusHistory[] | null;
+}
+
+export function mapApiOrderToFrontend(raw: unknown): Order {
+  // API JSON boundary: the payload is trusted to follow the documented orders API shape.
+  const apiOrder = raw as ApiOrder;
   const subtotal = parseFloat(apiOrder.subtotalAmount || '0');
   const discount = parseFloat(apiOrder.discountAmount || '0');
   const shippingFee = parseFloat(apiOrder.shippingFee || '0');
@@ -236,7 +313,7 @@ export function mapApiOrderToFrontend(apiOrder: any): Order {
   const totalAmount = parseFloat(apiOrder.totalAmount || '0');
 
   const mappedItems: OrderItem[] = Array.isArray(apiOrder.items)
-    ? apiOrder.items.map((item: any, idx: number) => {
+    ? apiOrder.items.map((item, idx) => {
         const unitPrice = parseFloat(item.unitPrice || '0');
         const totalPrice = parseFloat(item.totalPrice || (unitPrice * (item.quantity || 1)).toString());
         const title = item.titleSnapshot || item.title || item.productTitle || 'Educational Resource';
@@ -260,7 +337,7 @@ export function mapApiOrderToFrontend(apiOrder: any): Order {
 
   const totalQuantity = mappedItems.reduce((acc, curr) => acc + curr.quantity, 0) || 1;
 
-  const addr = apiOrder.shippingAddress || {};
+  const addr: ApiOrderAddress = apiOrder.shippingAddress || {};
   const fullStreet =
     [addr.addressLine1, addr.addressLine2, addr.landmark].filter(Boolean).join(', ') ||
     'School Campus Delivery Dock';
@@ -307,8 +384,8 @@ export function mapApiOrderToFrontend(apiOrder: any): Order {
   // Build timeline from status history if available, or generate standard workflow timeline
   let timeline: OrderTrackingStep[];
   if (Array.isArray(apiOrder.statusHistory) && apiOrder.statusHistory.length > 0) {
-    const historyMap = new Map<string, any>();
-    apiOrder.statusHistory.forEach((h: any) => {
+    const historyMap = new Map<string, ApiOrderStatusHistory>();
+    apiOrder.statusHistory.forEach((h) => {
       historyMap.set(h.newStatus, h);
     });
 
@@ -347,9 +424,9 @@ export function mapApiOrderToFrontend(apiOrder: any): Order {
     customerName: apiOrder.customerName || 'ABPS Customer',
     customerEmail: apiOrder.customerEmail || 'coordinator@abps.edu',
     customerPhone: apiOrder.customerPhone || '02646-276000',
-    branchId: apiOrder.branchId || 'b1a2c3d4-0000-0000-0000-000000000001',
-    branchName: apiOrder.branchName || 'The Aditya Birla Public School, Kharach',
-    branchCode: apiOrder.branchCode || 'ABPS-KHA',
+    branchId: apiOrder.branchId || undefined,
+    branchName: apiOrder.branchName || (apiOrder.branchId ? undefined : 'Direct Delivery'),
+    branchCode: apiOrder.branchCode || undefined,
     items: mappedItems,
     totalQuantity,
     subtotal,
@@ -381,6 +458,52 @@ export function mapApiOrderToFrontend(apiOrder: any): Order {
   };
 }
 
+/** Reads the demo orders stored under `storageKey` (falling back to the legacy guest key). */
+function readStoredDemoOrders(storageKey: string): Order[] {
+  try {
+    const saved = localStorage.getItem(storageKey);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) ? parsed.map((o) => ({ ...o, isDemo: true })) : [];
+    }
+    // Fallback check for legacy guest orders key if guest session
+    if (storageKey === 'abps_demo_orders_guest') {
+      const legacy = localStorage.getItem('abps_customer_orders_v1');
+      if (legacy) {
+        const parsed = JSON.parse(legacy);
+        return Array.isArray(parsed) ? parsed.map((o) => ({ ...o, isDemo: true })) : [];
+      }
+    }
+    return [];
+  } catch (err) {
+    console.warn('Could not restore demo orders from storage', err);
+    return [];
+  }
+}
+
+/** Outcome of one orders request. `orders` is omitted when the current list should be kept. */
+interface OrderLoadResult {
+  orders?: Order[];
+  error?: string;
+}
+
+// Fetch orders from API. Never rejects; failures are reported in the result.
+async function fetchOrderList(): Promise<OrderLoadResult> {
+  try {
+    const response = await fetch('/api/orders?pageSize=100');
+    if (response.ok) {
+      const json = await response.json();
+      const rawList = json?.data || (Array.isArray(json) ? json : []);
+      return Array.isArray(rawList) ? { orders: rawList.map(mapApiOrderToFrontend) } : {};
+    }
+    // Guest user - no server orders available
+    return response.status === 401 ? { orders: [] } : {};
+  } catch (err) {
+    console.warn('Orders list API fetch notice:', getErrorMessage(err));
+    return { error: getErrorMessage(err) || 'Error loading orders' };
+  }
+}
+
 export function OrderProvider({ children }: { children: React.ReactNode }) {
   const { addItem } = useCart();
   const { recordTransaction } = useTransactions();
@@ -399,44 +522,15 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
     return getDemoOrdersStorageKey(user?.id);
   }, [user?.id]);
 
-  // Restore scoped demo orders safely when storage key changes
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(currentStorageKey);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          setDemoOrders(parsed.map((o) => ({ ...o, isDemo: true })));
-        } else {
-          setDemoOrders([]);
-        }
-      } else {
-        // Fallback check for legacy guest orders key if guest session
-        if (currentStorageKey === 'abps_demo_orders_guest') {
-          const legacy = localStorage.getItem('abps_customer_orders_v1');
-          if (legacy) {
-            const parsed = JSON.parse(legacy);
-            if (Array.isArray(parsed)) {
-              const sanitized = parsed.map((o) => ({ ...o, isDemo: true }));
-              setDemoOrders(sanitized);
-              localStorage.setItem(currentStorageKey, JSON.stringify(sanitized));
-            } else {
-              setDemoOrders([]);
-            }
-          } else {
-            setDemoOrders([]);
-          }
-        } else {
-          setDemoOrders([]);
-        }
-      }
-    } catch (err) {
-      console.warn('Could not restore demo orders from storage', err);
-      setDemoOrders([]);
-    } finally {
-      setIsInitialized(true);
-    }
-  }, [currentStorageKey]);
+  // Restore scoped demo orders after hydration and whenever the storage key changes.
+  // The save effect below writes the restored list back (including migrated legacy guest orders).
+  const hydrated = useHydrated();
+  const [restoredStorageKey, setRestoredStorageKey] = useState<string | null>(null);
+  if (hydrated && restoredStorageKey !== currentStorageKey) {
+    setRestoredStorageKey(currentStorageKey);
+    setDemoOrders(readStoredDemoOrders(currentStorageKey));
+    setIsInitialized(true);
+  }
 
   // Save scoped demo orders to localStorage on change
   useEffect(() => {
@@ -448,35 +542,34 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
     }
   }, [demoOrders, currentStorageKey, isInitialized]);
 
-  // Fetch orders from API
+  // Apply a settled orders request to state.
+  const applyOrderLoad = useCallback((result: OrderLoadResult) => {
+    if (result.orders) setServerOrders(result.orders);
+    if (result.error) setError(result.error);
+    setIsLoading(false);
+    setIsInitialized(true);
+  }, []);
+
   const refreshOrders = useCallback(async () => {
     setIsLoading(true);
     setError(null);
-    try {
-      const response = await fetch('/api/orders?pageSize=100');
-      if (response.ok) {
-        const json = await response.json();
-        const rawList = json?.data || (Array.isArray(json) ? json : []);
-        if (Array.isArray(rawList)) {
-          const mapped = rawList.map(mapApiOrderToFrontend);
-          setServerOrders(mapped);
-        }
-      } else if (response.status === 401) {
-        // Guest user - no server orders available
-        setServerOrders([]);
-      }
-    } catch (err: any) {
-      console.warn('Orders list API fetch notice:', err.message);
-      setError(err.message || 'Error loading orders');
-    } finally {
-      setIsLoading(false);
-      setIsInitialized(true);
-    }
-  }, []);
+    applyOrderLoad(await fetchOrderList());
+  }, [applyOrderLoad]);
 
+  // Only request data this user can access (avoids guaranteed 401/403 calls on every page load).
+  // Mark the load as started during render when access is granted, then fetch in the effect.
+  const { canLoadUserData } = useDataAccess();
+  const [loadStartedFor, setLoadStartedFor] = useState(false);
+  if (canLoadUserData !== loadStartedFor) {
+    setLoadStartedFor(canLoadUserData);
+    if (canLoadUserData) {
+      setIsLoading(true);
+      setError(null);
+    }
+  }
   useEffect(() => {
-    refreshOrders();
-  }, [refreshOrders]);
+    if (canLoadUserData) fetchOrderList().then(applyOrderLoad);
+  }, [applyOrderLoad, canLoadUserData]);
 
   // Merge server and demo orders using strict role scoping
   const activeOrders = useMemo(() => {
@@ -554,9 +647,9 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
 
       const orderId = `ORD-${Math.floor(100000 + Math.random() * 900000)}`;
       const orderNumber = `ABPS-ORD-2026-${Math.floor(1000 + Math.random() * 9000)}`;
-      const activeBranch =
-        MOCK_BRANCHES.find((b) => b.id === addressData.selectedBranchId) ||
-        MOCK_BRANCHES[0];
+      const activeBranch = addressData.selectedBranchId
+        ? MOCK_BRANCHES.find((b) => b.id === addressData.selectedBranchId)
+        : undefined;
 
       const fullStreet = [addressData.addressLine1, addressData.addressLine2]
         .filter(Boolean)
@@ -595,7 +688,7 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             userId: user!.id,
-            branchId: addressData.selectedBranchId,
+            branchId: addressData.selectedBranchId ? addressData.selectedBranchId : undefined,
             paymentMethod: mappedMethod,
             upiSubMethod: mappedMethod === 'UPI' ? upiSubMethod : undefined,
             upiApp: mappedMethod === 'UPI' && upiSubMethod === 'intent' ? upiApp : undefined,
@@ -644,8 +737,8 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
         if (!isValidUuid(user?.id)) {
           throw new Error('Please sign in with a verified account to place your delivery order.');
         }
-        if (!isValidUuid(addressData.selectedBranchId)) {
-          throw new Error('Please select a valid ABPS school branch for order fulfillment.');
+        if (addressData.selectedBranchId && !isValidUuid(addressData.selectedBranchId)) {
+          throw new Error('Please select a valid ABPS school branch or clear the branch selection.');
         }
         if (cart.items.some((ci) => !isValidUuid(ci.product?.id))) {
           throw new Error(
@@ -681,9 +774,9 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
         customerName: contactData.fullName,
         customerEmail: contactData.email,
         customerPhone: contactData.phone,
-        branchId: addressData.selectedBranchId || activeBranch.id,
-        branchName: activeBranch.name,
-        branchCode: activeBranch.code || 'ABPS-DEMO',
+        branchId: activeBranch ? (addressData.selectedBranchId || activeBranch.id) : undefined,
+        branchName: activeBranch ? activeBranch.name : 'Direct Delivery',
+        branchCode: activeBranch ? (activeBranch.code || 'ABPS-DEMO') : undefined,
         items: orderItems,
         totalQuantity: cart.totalItems,
         subtotal: cart.subtotal,
@@ -982,6 +1075,8 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
     [getOrder, updateOrderInState]
   );
 
+  const { products: catalogProducts } = useProducts();
+
   const reorder = useCallback(
     (orderId: string): ReorderResult => {
       const targetOrder = getOrder(orderId);
@@ -993,51 +1088,39 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
+      // Only re-add titles that are currently in the customer-visible catalogue; never
+      // fabricate a product from the historical order snapshot.
       let addedCount = 0;
+      let skippedCount = 0;
       targetOrder.items.forEach((orderItem) => {
-        let product = MOCK_PRODUCTS.find((p) => p.id === orderItem.productId);
-        if (!product) {
-          product = {
-            id: orderItem.productId,
-            title: orderItem.productTitle || orderItem.title,
-            isbn: orderItem.isbn,
-            sku: orderItem.sku,
-            publisher: orderItem.publisher,
-            author: 'Curriculum Team',
-            edition: 'Current Edition',
-            academicYear: '2025-26',
-            grade: orderItem.grade,
-            subject: orderItem.subject,
-            category: 'Textbooks',
-            categoryId: 'c1',
-            mrp: orderItem.unitPrice,
-            sellingPrice: orderItem.unitPrice,
-            bulkDiscountPercent: 0,
-            bulkThreshold: 0,
-            stockQuantity: 100,
-            reservedQuantity: 0,
-            lowStockThreshold: 10,
-            description: orderItem.productTitle,
-            coverImage: '/file.svg',
-            language: 'English',
-            pages: 200,
-            weightGrams: 300,
-            status: 'in_stock',
-            abpsApproved: true,
-          };
+        const product = catalogProducts.find((p) => p.id === orderItem.productId);
+        if (!product || product.status === 'discontinued' || product.status === 'out_of_stock') {
+          skippedCount++;
+          return;
         }
-
         addItem(product, orderItem.quantity);
         addedCount++;
       });
 
+      if (addedCount === 0) {
+        return {
+          success: false,
+          itemsCount: 0,
+          message: 'None of the titles from this order are currently available.',
+        };
+      }
+
+      const skippedNote =
+        skippedCount > 0
+          ? ` ${skippedCount} ${skippedCount === 1 ? 'title is' : 'titles are'} no longer available.`
+          : '';
       return {
         success: true,
         itemsCount: addedCount,
-        message: `Added ${addedCount} ${addedCount === 1 ? 'title' : 'titles'} from Order ${targetOrder.id} to your cart.`,
+        message: `Added ${addedCount} ${addedCount === 1 ? 'title' : 'titles'} from Order ${targetOrder.id} to your cart.${skippedNote}`,
       };
     },
-    [getOrder, addItem]
+    [getOrder, addItem, catalogProducts]
   );
 
   const updateOrderStatus = useCallback(

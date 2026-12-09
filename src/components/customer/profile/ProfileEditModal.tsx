@@ -27,14 +27,22 @@ export const ProfileEditModal: React.FC<ProfileEditModalProps> = ({
   const nameInputRef = useRef<HTMLInputElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
 
-  // Sync state when modal opens
-  useEffect(() => {
+  // Sync state when modal opens or the profile changes while open (adjusted during render)
+  const [syncedFor, setSyncedFor] = useState<{ isOpen: boolean; profile: typeof profile } | null>(null);
+  if (!syncedFor || syncedFor.isOpen !== isOpen || syncedFor.profile !== profile) {
+    setSyncedFor({ isOpen, profile });
     if (isOpen) {
       setName(profile.name);
       setEmail(profile.email);
       setPhone(profile.phone);
       setErrors({});
       setIsSaved(false);
+    }
+  }
+
+  // Focus the first field after the modal opens
+  useEffect(() => {
+    if (isOpen) {
       setTimeout(() => {
         nameInputRef.current?.focus();
       }, 50);

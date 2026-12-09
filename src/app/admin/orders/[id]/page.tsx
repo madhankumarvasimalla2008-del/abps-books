@@ -64,13 +64,15 @@ export default function AdminOrderDetailPage({
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
 
-  // Sync tracking input initial state when order is found
-  React.useEffect(() => {
+  // Sync tracking input initial state when order is found (adjusted during render)
+  const [syncedOrder, setSyncedOrder] = useState<typeof order | null>(null);
+  if (order !== syncedOrder) {
+    setSyncedOrder(order);
     if (order) {
       setCarrier(order.courierPartner || order.carrier || 'Delhivery Logistics');
       setTrackingNo(order.trackingNumber || '');
     }
-  }, [order]);
+  }
 
   const handleCopyId = (id: string) => {
     navigator.clipboard.writeText(id);
@@ -653,10 +655,10 @@ export default function AdminOrderDetailPage({
 
             <div>
               <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
-                Branch
+                Branch / Fulfillment
               </span>
               <p className="font-bold text-slate-900 mt-0.5">
-                {order.branchName || 'Aditya Birla Public School Campus'}
+                {order.branchName || 'Direct / Independent Delivery'}
               </p>
               {order.branchCode && (
                 <span className="font-mono text-[10px] text-slate-500">

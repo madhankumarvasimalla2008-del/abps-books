@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { Branch, Address } from '@/types';
+import { getErrorMessage } from '@/lib/errors';
 
 export interface CreateBranchInput {
   name: string;
@@ -70,7 +71,36 @@ interface BranchContextType {
 
 const BranchContext = createContext<BranchContextType | undefined>(undefined);
 
-export function mapApiBranchToFrontend(item: any): Branch {
+/** Branch fields as returned by /api/branches (nullable columns, numeric strings allowed). */
+export interface ApiBranch {
+  id: string;
+  code?: string | null;
+  name?: string | null;
+  unit?: string | null;
+  city?: string | null;
+  state?: string | null;
+  pincode?: string | null;
+  zone?: Branch['zone'] | null;
+  address?: string | null;
+  addressLine1?: string | null;
+  addressLine2?: string | null;
+  contactPhone?: string | null;
+  phone?: string | null;
+  contactEmail?: string | null;
+  email?: string | null;
+  principalName?: string | null;
+  coordinatorName?: string | null;
+  coordinatorEmail?: string | null;
+  coordinatorPhone?: string | null;
+  totalStudents?: number | string | null;
+  studentCount?: number | string | null;
+  affiliationCode?: string | null;
+  cbseAffiliationCode?: string | null;
+  gradeLevels?: string[] | null;
+  status?: string | null;
+}
+
+export function mapApiBranchToFrontend(item: ApiBranch): Branch {
   const code = item.code || 'ABPS-MAIN';
   const name = item.name || 'Aditya Birla Public School';
   const city = item.city || '';
@@ -121,44 +151,51 @@ export function mapApiBranchToFrontend(item: any): Branch {
   };
 }
 
+interface BranchLoadResult {
+  branches: Branch[];
+  error?: string;
+}
+
+// Never rejects; failures are reported in the result.
+async function fetchBranchList(): Promise<BranchLoadResult> {
+  try {
+    const response = await fetch('/api/branches?status=active&pageSize=100');
+    if (response.ok) {
+      const json = await response.json();
+      const rawList = json?.data || (Array.isArray(json) ? json : []);
+      return { branches: Array.isArray(rawList) ? rawList.map(mapApiBranchToFrontend) : [] };
+    }
+    const errJson = await response.json().catch(() => ({}));
+    const errMsg = errJson?.error?.message || errJson?.message || response.statusText || 'Failed to load school branches';
+    return { branches: [], error: errMsg };
+  } catch (err) {
+    return { branches: [], error: getErrorMessage(err) || 'Error connecting to branch service' };
+  }
+}
+
 export function BranchProvider({ children }: { children: React.ReactNode }) {
   const [branchesList, setBranchesList] = useState<Branch[]>([]);
   const [isInitialized, setIsInitialized] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const applyBranchLoad = useCallback((result: BranchLoadResult) => {
+    setBranchesList(result.branches);
+    if (result.error) setError(result.error);
+    setIsLoading(false);
+    setIsInitialized(true);
+  }, []);
+
   const refreshBranches = useCallback(async () => {
     setIsLoading(true);
     setError(null);
-    try {
-      const response = await fetch('/api/branches?status=active&pageSize=100');
-      if (response.ok) {
-        const json = await response.json();
-        const rawList = json?.data || (Array.isArray(json) ? json : []);
-        if (Array.isArray(rawList)) {
-          const mapped = rawList.map(mapApiBranchToFrontend);
-          setBranchesList(mapped);
-        } else {
-          setBranchesList([]);
-        }
-      } else {
-        const errJson = await response.json().catch(() => ({}));
-        const errMsg = errJson?.error?.message || errJson?.message || response.statusText || 'Failed to load school branches';
-        setError(errMsg);
-        setBranchesList([]);
-      }
-    } catch (err: any) {
-      setError(err?.message || 'Error connecting to branch service');
-      setBranchesList([]);
-    } finally {
-      setIsLoading(false);
-      setIsInitialized(true);
-    }
-  }, []);
+    applyBranchLoad(await fetchBranchList());
+  }, [applyBranchLoad]);
 
+  // isLoading starts true and error null, so the initial load needs no extra state update.
   useEffect(() => {
-    refreshBranches();
-  }, [refreshBranches]);
+    fetchBranchList().then(applyBranchLoad);
+  }, [applyBranchLoad]);
 
   const getBranch = useCallback(
     (idOrCode: string): Branch | undefined => {

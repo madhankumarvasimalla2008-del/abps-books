@@ -41,6 +41,17 @@ export interface NominatimResponse {
   error?: string;
 }
 
+/** Subset of the BigDataCloud reverse-geocode-client response that we read. */
+export interface BigDataCloudResponse {
+  city?: string;
+  locality?: string;
+  principalSubdivision?: string;
+  postcode?: string;
+  localityInfo?: {
+    administrative?: Array<{ name?: string; adminLevel?: number }>;
+  };
+}
+
 export function parseIndianPinCode(rawCode?: string | null): string {
   if (!rawCode) return '';
   const cleaned = rawCode.trim().replace(/\s+/g, '');
@@ -119,13 +130,13 @@ export function mapNominatimToResult(data: NominatimResponse): ReverseGeocodeRes
   };
 }
 
-export function mapBigDataCloudToResult(data: any): ReverseGeocodeResult {
+export function mapBigDataCloudToResult(data: BigDataCloudResponse): ReverseGeocodeResult {
   const city = data.city || data.locality || '';
   const state = data.principalSubdivision || '';
   const parsedPincode = parseIndianPinCode(data.postcode);
 
   const adminTaluka = data.localityInfo?.administrative?.find(
-    (a: any) => a.adminLevel === 6 || a.adminLevel === 5
+    (a) => a.adminLevel === 6 || a.adminLevel === 5
   )?.name;
 
   return {
@@ -264,7 +275,7 @@ export class GeocodingService {
           return result;
         }
       }
-    } catch (err: any) {
+    } catch {
       // Safe logging without exposing sensitive coordinate data
       console.warn('[Geocoding] Primary provider (Nominatim) failed, attempting fallback');
     }
@@ -283,14 +294,14 @@ export class GeocodingService {
       clearTimeout(timeoutId);
 
       if (fallbackRes.ok) {
-        const fallbackJson = await fallbackRes.json();
+        const fallbackJson: BigDataCloudResponse = await fallbackRes.json();
         if (fallbackJson && (fallbackJson.city || fallbackJson.locality || fallbackJson.principalSubdivision)) {
           const result = mapBigDataCloudToResult(fallbackJson);
           saveToCache(result);
           return result;
         }
       }
-    } catch (fallbackErr: any) {
+    } catch {
       // Safe logging without exposing sensitive coordinate data
       console.warn('[Geocoding] Secondary fallback provider unavailable');
     }

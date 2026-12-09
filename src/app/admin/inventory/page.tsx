@@ -326,7 +326,7 @@ export default function AdminInventoryPage() {
             <span className="text-[11px] font-medium text-slate-400">Sort By:</span>
             <select
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
+              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
               className="px-2.5 py-1 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-600 font-medium"
             >
               <option value="name-asc">Product Title (A → Z)</option>

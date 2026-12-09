@@ -12,7 +12,20 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Separate Expo project with its own `expo lint` config and build output.
+    "apps/**",
   ]),
+  // Plain CommonJS Node scripts: require() is the correct module syntax there.
+  {
+    files: ["scripts/**/*.js", "scripts/**/*.cjs"],
+    rules: { "@typescript-eslint/no-require-imports": "off" },
+  },
+  // Test doubles monkeypatch repositories with partial objects; `any` is allowed in tests only.
+  // Application code keeps the full rule set.
+  {
+    files: ["tests/**/*.ts"],
+    rules: { "@typescript-eslint/no-explicit-any": "off" },
+  },
 ]);
 
 export default eslintConfig;

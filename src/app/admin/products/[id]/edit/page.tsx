@@ -24,12 +24,30 @@ export default function EditProductPage({
 }) {
   const resolvedParams = use(params);
   const router = useRouter();
-  const { getProduct, updateProduct, isInitialized } = useProducts();
+  const { getProduct, updateProduct, isInitialized, error: loadError, refreshProducts } = useProducts();
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const product = getProduct(resolvedParams.id);
+
+  if (isInitialized && !product && loadError) {
+    return (
+      <div className="space-y-6 max-w-4xl mx-auto pb-12">
+        <AdminEmptyState
+          icon={<BookOpen className="w-8 h-8 text-slate-400" />}
+          title="Catalogue could not be loaded"
+          description={`The product list failed to load (${loadError}). The record was not checked.`}
+          action={
+            <Button variant="primary" size="sm" onClick={() => refreshProducts()}>
+              Retry
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
 
   if (isInitialized && !product) {
     return (
@@ -92,23 +110,21 @@ export default function EditProductPage({
     abpsApproved: true,
   };
 
-  const handleUpdate = (data: UpdateProductInput) => {
+  const handleUpdate = async (data: UpdateProductInput) => {
     setIsSubmitting(true);
+    setSaveError(null);
 
-    try {
-      const updated = updateProduct(resolvedParams.id, data);
-      if (updated) {
-        setSuccessMessage('Catalog details successfully updated!');
-        setTimeout(() => {
-          router.push('/admin/products');
-        }, 1000);
-      } else {
-        setIsSubmitting(false);
-      }
-    } catch (err) {
-      console.error('Failed to update product:', err);
+    const result = await updateProduct(resolvedParams.id, data);
+    if (!result.success) {
+      setSaveError(result.error || 'The update could not be saved.');
       setIsSubmitting(false);
+      return;
     }
+
+    setSuccessMessage('Catalog details successfully updated!');
+    setTimeout(() => {
+      router.push('/admin/products');
+    }, 1000);
   };
 
   return (
@@ -167,6 +183,12 @@ export default function EditProductPage({
         <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-2.5 text-xs text-emerald-800 animate-fade-in font-medium">
           <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
           <span>{successMessage} Returning to catalog...</span>
+        </div>
+      )}
+
+      {saveError && (
+        <div role="alert" className="p-4 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 font-medium">
+          Changes were not saved: {saveError}
         </div>
       )}
 

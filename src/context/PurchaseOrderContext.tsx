@@ -1,8 +1,11 @@
 'use client';
 
+import { useDataAccess } from './AuthContext';
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { PurchaseOrder, PurchaseOrderItem } from '@/types';
 import { MOCK_PURCHASE_ORDERS } from '@/data/mockData';
+import { useHydrated } from '@/lib/use-hydrated';
+import { getErrorMessage } from '@/lib/errors';
 
 export interface CreatePurchaseOrderItemInput {
   productId: string;
@@ -52,9 +55,43 @@ interface PurchaseOrderContextType {
   refreshPurchaseOrders?: () => Promise<void>;
 }
 
-export function mapApiPurchaseOrderToFrontend(item: any): PurchaseOrder {
+/** Purchase-order line as returned by /api/purchase-orders (costs may be decimal strings). */
+interface ApiPurchaseOrderItem {
+  productId: string;
+  productTitle?: string | null;
+  productIsbn?: string | null;
+  isbn?: string | null;
+  productPublisher?: string | null;
+  publisher?: string | null;
+  quantityOrdered?: number | null;
+  quantityReceived?: number | null;
+  unitCost?: number | string | null;
+  totalCost?: number | string | null;
+}
+
+/** Purchase order as returned by /api/purchase-orders. */
+interface ApiPurchaseOrder {
+  id: string;
+  poNumber?: string | null;
+  supplierId: string;
+  supplierName?: string | null;
+  items?: ApiPurchaseOrderItem[] | null;
+  totalAmount?: number | string | null;
+  totalCost?: number | null;
+  status?: PurchaseOrder['status'] | null;
+  createdAt?: string | null;
+  orderDate?: string | null;
+  expectedDeliveryDate?: string | null;
+  updatedAt?: string | null;
+  receivedDate?: string;
+  notes?: string | null;
+}
+
+export function mapApiPurchaseOrderToFrontend(raw: unknown): PurchaseOrder {
+  // API JSON boundary: the payload is trusted to follow the documented /api/purchase-orders shape.
+  const item = raw as ApiPurchaseOrder;
   const items: PurchaseOrderItem[] = Array.isArray(item.items)
-    ? item.items.map((it: any) => ({
+    ? item.items.map((it) => ({
         productId: it.productId,
         productTitle: it.productTitle || 'Educational Curriculum Title',
         isbn: it.productIsbn || it.isbn || 'N/A',
@@ -93,6 +130,34 @@ const PurchaseOrderContext = createContext<PurchaseOrderContextType | undefined>
 
 const PURCHASE_ORDERS_STORAGE_KEY = 'abps_admin_purchase_orders_v1';
 
+/** Outcome of one request. `items` is omitted when the current list should be kept. */
+interface PurchaseOrderLoadResult {
+  items?: PurchaseOrder[];
+  error?: string;
+}
+
+// Fetch purchase orders from backend API. Never rejects; failures are reported in the result.
+async function fetchPurchaseOrderList(): Promise<PurchaseOrderLoadResult> {
+  try {
+    const response = await fetch('/api/purchase-orders?pageSize=100');
+    if (response.ok) {
+      const json = await response.json();
+      const rawList = json?.data || (Array.isArray(json) ? json : []);
+      if (Array.isArray(rawList) && rawList.length > 0) {
+        return { items: rawList.map(mapApiPurchaseOrderToFrontend) };
+      }
+      return { items: process.env.NODE_ENV === 'production' ? [] : MOCK_PURCHASE_ORDERS };
+    }
+    return process.env.NODE_ENV !== 'production' ? { items: MOCK_PURCHASE_ORDERS } : {};
+  } catch (err) {
+    console.warn('Purchase orders API fetch fallback:', getErrorMessage(err));
+    return {
+      error: getErrorMessage(err) || 'Error loading purchase orders',
+      ...(process.env.NODE_ENV !== 'production' ? { items: MOCK_PURCHASE_ORDERS } : {}),
+    };
+  }
+}
+
 export function PurchaseOrderProvider({ children }: { children: React.ReactNode }) {
   const [customOrders, setCustomOrders] = useState<PurchaseOrder[]>([]);
   const [apiOrders, setApiOrders] = useState<PurchaseOrder[]>([]);
@@ -100,8 +165,11 @@ export function PurchaseOrderProvider({ children }: { children: React.ReactNode 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Restore modified purchase orders from localStorage safely after hydration
-  useEffect(() => {
+  // Restore modified purchase orders from localStorage once, after hydration
+  const hydrated = useHydrated();
+  const [storageRestored, setStorageRestored] = useState(false);
+  if (hydrated && !storageRestored) {
+    setStorageRestored(true);
     try {
       const saved = localStorage.getItem(PURCHASE_ORDERS_STORAGE_KEY);
       if (saved) {
@@ -113,7 +181,7 @@ export function PurchaseOrderProvider({ children }: { children: React.ReactNode 
     } catch (err) {
       console.warn('Could not restore purchase order data from storage', err);
     }
-  }, []);
+  }
 
   // Persist modified purchase orders to localStorage
   useEffect(() => {
@@ -125,43 +193,34 @@ export function PurchaseOrderProvider({ children }: { children: React.ReactNode 
     }
   }, [customOrders, isInitialized]);
 
-  // Fetch purchase orders from backend API
+  // Apply a settled request to state.
+  const applyPurchaseOrderLoad = useCallback((result: PurchaseOrderLoadResult) => {
+    if (result.items) setApiOrders(result.items);
+    if (result.error) setError(result.error);
+    setIsLoading(false);
+    setIsInitialized(true);
+  }, []);
+
   const refreshPurchaseOrders = useCallback(async () => {
     setIsLoading(true);
     setError(null);
-    try {
-      const response = await fetch('/api/purchase-orders?pageSize=100');
-      if (response.ok) {
-        const json = await response.json();
-        const rawList = json?.data || (Array.isArray(json) ? json : []);
-        if (Array.isArray(rawList) && rawList.length > 0) {
-          const mapped = rawList.map(mapApiPurchaseOrderToFrontend);
-          setApiOrders(mapped);
-        } else if (process.env.NODE_ENV === 'production') {
-          setApiOrders([]);
-        } else {
-          setApiOrders(MOCK_PURCHASE_ORDERS);
-        }
-      } else {
-        if (process.env.NODE_ENV !== 'production') {
-          setApiOrders(MOCK_PURCHASE_ORDERS);
-        }
-      }
-    } catch (err: any) {
-      console.warn('Purchase orders API fetch fallback:', err.message);
-      setError(err.message || 'Error loading purchase orders');
-      if (process.env.NODE_ENV !== 'production') {
-        setApiOrders(MOCK_PURCHASE_ORDERS);
-      }
-    } finally {
-      setIsLoading(false);
-      setIsInitialized(true);
-    }
-  }, []);
+    applyPurchaseOrderLoad(await fetchPurchaseOrderList());
+  }, [applyPurchaseOrderLoad]);
 
+  // Only request data this user can access (avoids guaranteed 401/403 calls on every page load).
+  // Mark the load as started during render when access is granted, then fetch in the effect.
+  const { canLoadStaffData } = useDataAccess();
+  const [loadStartedFor, setLoadStartedFor] = useState(false);
+  if (canLoadStaffData !== loadStartedFor) {
+    setLoadStartedFor(canLoadStaffData);
+    if (canLoadStaffData) {
+      setIsLoading(true);
+      setError(null);
+    }
+  }
   useEffect(() => {
-    refreshPurchaseOrders();
-  }, [refreshPurchaseOrders]);
+    if (canLoadStaffData) fetchPurchaseOrderList().then(applyPurchaseOrderLoad);
+  }, [applyPurchaseOrderLoad, canLoadStaffData]);
 
   // Combined purchase orders list (custom modifications override API/mock by ID)
   const allPurchaseOrders: PurchaseOrder[] = useMemo(() => {

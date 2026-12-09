@@ -114,7 +114,7 @@ export const LowStockList: React.FC<LowStockListProps> = ({ items, products }) =
                     {item.lowStockThreshold}
                   </td>
                   <td className="py-3 px-4 whitespace-nowrap">
-                    <StatusBadge status={item.status as any} type="inventory" />
+                    <StatusBadge status={item.status} type="inventory" />
                   </td>
                   <td className="py-3 px-4 text-right whitespace-nowrap">
                     <Link

@@ -72,7 +72,7 @@ export const OrderCard: React.FC<OrderCardProps> = ({ order }) => {
               </span>
               <span>•</span>
               <span className="flex items-center gap-1 truncate max-w-[200px] sm:max-w-none">
-                <Building2 className="w-3 h-3 text-slate-400" /> {order.branchName}
+                <Building2 className="w-3 h-3 text-slate-400" /> {order.branchName || 'Direct Delivery'}
               </span>
             </div>
           </div>

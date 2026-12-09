@@ -1,16 +1,18 @@
-import { productsRepository } from '../repositories/products.repository';
+import { productsRepository, ProductQueryOptions } from '../repositories/products.repository';
+import { isPubliclyVisibleProduct } from './catalog-visibility';
 import { categoriesRepository } from '../repositories/categories.repository';
 import { CreateProductInput, ProductFilterInput, UpdateProductInput } from '../validation/products';
 import { ConflictError, NotFoundError } from '../errors';
 
 export class ProductsService {
-  async listProducts(filters: ProductFilterInput) {
-    return await productsRepository.findMany(filters);
+  async listProducts(filters: ProductFilterInput, options: ProductQueryOptions = {}) {
+    return await productsRepository.findMany(filters, options);
   }
 
-  async getProductById(id: string) {
+  async getProductById(id: string, options: ProductQueryOptions = {}) {
     const product = await productsRepository.findById(id);
-    if (!product) {
+    // Hidden products are reported as not found so their existence is not disclosed.
+    if (!product || (options.publicOnly && !isPubliclyVisibleProduct(product))) {
       throw new NotFoundError('Product', id);
     }
     return product;

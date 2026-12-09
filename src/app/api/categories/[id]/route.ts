@@ -3,6 +3,7 @@ import { categoriesService } from '@/server/services/categories.service';
 import { updateCategorySchema } from '@/server/validation/categories';
 import { extractAuthContext, requireAuth, requireRole } from '@/server/auth/guard';
 import { handleApiError, successResponse } from '@/server/utils/api-response';
+import { resolveCatalogScope } from '@/server/services/catalog-visibility';
 
 interface RouteContext {
   params: Promise<{ id: string }>;
@@ -11,7 +12,8 @@ interface RouteContext {
 export async function GET(req: NextRequest, { params }: RouteContext) {
   try {
     const { id } = await params;
-    const category = await categoriesService.getCategoryById(id);
+    const scope = await resolveCatalogScope(req);
+    const category = await categoriesService.getCategoryById(id, { publicOnly: scope === 'public' });
     return successResponse(category);
   } catch (error) {
     return handleApiError(error);

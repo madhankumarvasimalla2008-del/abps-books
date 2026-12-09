@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { CartItem, Product, Cart } from '@/types';
+import { useHydrated } from '@/lib/use-hydrated';
 
 interface CartContextType {
   cart: Cart;
@@ -62,8 +63,10 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
   const [isInitialized, setIsInitialized] = useState(false);
 
-  // Safe client-side persistence: restore cart from localStorage
-  useEffect(() => {
+  // Safe client-side persistence: restore cart from localStorage once, after hydration
+  const hydrated = useHydrated();
+  if (hydrated && !isInitialized) {
+    setIsInitialized(true);
     try {
       const saved = localStorage.getItem(CART_STORAGE_KEY);
       if (saved) {
@@ -78,10 +81,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       }
     } catch (err) {
       console.warn('Could not restore cart from storage', err);
-    } finally {
-      setIsInitialized(true);
     }
-  }, []);
+  }
 
   // Save to localStorage on change after hydration
   useEffect(() => {

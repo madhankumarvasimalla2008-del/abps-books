@@ -1,4 +1,5 @@
-import { pgTable, uuid, integer, varchar, timestamp, index, uniqueIndex } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, integer, varchar, timestamp, index, uniqueIndex, check } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 import { inventoryMovementTypeEnum } from './enums';
 import { branches } from './business';
 import { products } from './catalog';
@@ -21,6 +22,9 @@ export const inventory = pgTable('inventory', {
   uniqueIndex('idx_inventory_branch_product').on(table.branchId, table.productId),
   index('idx_inventory_product_id').on(table.productId),
   index('idx_inventory_branch_id').on(table.branchId),
+  check('chk_inventory_on_hand_non_negative', sql`${table.quantityOnHand} >= 0`),
+  check('chk_inventory_reserved_non_negative', sql`${table.reservedQuantity} >= 0`),
+  check('chk_inventory_reserved_within_on_hand', sql`${table.reservedQuantity} <= ${table.quantityOnHand}`),
 ]);
 
 export const inventoryMovements = pgTable('inventory_movements', {

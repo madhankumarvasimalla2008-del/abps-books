@@ -154,8 +154,8 @@ describe('ABPS Books — Production Catalog Readiness Suite', () => {
 
     it('accepts valid rows in dry-run preview and reports correct summary', async () => {
       const csv = `${validHeader}
-"Mathematics Class 10",978-81-7450-482-9,NCERT-MATH-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Mathematics,160.00,152.00,10,50,"Official syllabus coursebook",/file.svg
-"Science Class 10",978-81-7450-492-8,NCERT-SCI-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Science,190.00,180.00,10,50,"Official syllabus coursebook",/file.svg`;
+"Mathematics Class 10",978-81-7450-482-1,NCERT-MATH-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Mathematics,160.00,152.00,10,50,"Official syllabus coursebook",/file.svg
+"Science Class 10",978-81-7450-492-0,NCERT-SCI-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Science,190.00,180.00,10,50,"Official syllabus coursebook",/file.svg`;
 
       const preview = await catalogImportService.previewImport(csv, { checkDatabase: false });
 
@@ -170,7 +170,7 @@ describe('ABPS Books — Production Catalog Readiness Suite', () => {
 
     it('rejects rows missing required fields with explicit error messages', async () => {
       const csv = `${validHeader}
-"",978-81-7450-482-9,,Textbooks,,,,2026-27,Class 10,Mathematics,,152.00,0,0,Desc,/file.svg`;
+"",978-81-7450-482-1,,Textbooks,,,,2026-27,Class 10,Mathematics,,152.00,0,0,Desc,/file.svg`;
 
       const preview = await catalogImportService.previewImport(csv, { checkDatabase: false });
 
@@ -187,7 +187,7 @@ describe('ABPS Books — Production Catalog Readiness Suite', () => {
 
     it('rejects pricing monotonicity violation (Selling Price > MRP)', async () => {
       const csv = `${validHeader}
-"Mathematics Class 10",978-81-7450-482-9,NCERT-MATH-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Mathematics,150.00,200.00,0,0,"Desc",/file.svg`;
+"Mathematics Class 10",978-81-7450-482-1,NCERT-MATH-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Mathematics,150.00,200.00,0,0,"Desc",/file.svg`;
 
       const preview = await catalogImportService.previewImport(csv, { checkDatabase: false });
 
@@ -197,7 +197,7 @@ describe('ABPS Books — Production Catalog Readiness Suite', () => {
 
     it('rejects bulk discount inconsistency (discount > 0 without threshold)', async () => {
       const csv = `${validHeader}
-"Mathematics Class 10",978-81-7450-482-9,NCERT-MATH-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Mathematics,160.00,150.00,15,0,"Desc",/file.svg`;
+"Mathematics Class 10",978-81-7450-482-1,NCERT-MATH-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Mathematics,160.00,150.00,15,0,"Desc",/file.svg`;
 
       const preview = await catalogImportService.previewImport(csv, { checkDatabase: false });
 
@@ -207,8 +207,8 @@ describe('ABPS Books — Production Catalog Readiness Suite', () => {
 
     it('detects duplicate SKUs within the imported file', async () => {
       const csv = `${validHeader}
-"Mathematics Class 10 A",978-81-7450-482-9,NCERT-MATH-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Mathematics,160.00,150.00,0,0,"Desc",/file.svg
-"Mathematics Class 10 B",978-81-7450-492-8,NCERT-MATH-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Mathematics,160.00,150.00,0,0,"Desc",/file.svg`;
+"Mathematics Class 10 A",978-81-7450-482-1,NCERT-MATH-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Mathematics,160.00,150.00,0,0,"Desc",/file.svg
+"Mathematics Class 10 B",978-81-7450-492-0,NCERT-MATH-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Mathematics,160.00,150.00,0,0,"Desc",/file.svg`;
 
       const preview = await catalogImportService.previewImport(csv, { checkDatabase: false });
 
@@ -218,7 +218,7 @@ describe('ABPS Books — Production Catalog Readiness Suite', () => {
 
     it('rejects unrecognized categories with available category suggestions', async () => {
       const csv = `${validHeader}
-"Space Science",978-81-7450-482-9,BOOK-SPC-01,Astronaut Comics,NCERT,Editorial,2026,2026-27,Class 10,Science,100,90,0,0,"Desc",/file.svg`;
+"Space Science",978-81-7450-482-1,BOOK-SPC-01,Astronaut Comics,NCERT,Editorial,2026,2026-27,Class 10,Science,100,90,0,0,"Desc",/file.svg`;
 
       const preview = await catalogImportService.previewImport(csv, { checkDatabase: false });
 
@@ -228,7 +228,7 @@ describe('ABPS Books — Production Catalog Readiness Suite', () => {
 
     it('rejects unsafe or invalid image reference URLs', async () => {
       const csv = `${validHeader}
-"Mathematics Class 10",978-81-7450-482-9,NCERT-MATH-10,Textbooks,NCERT,Editorial,2026,2026-27,Class 10,Mathematics,160.00,150.00,0,0,"Desc",javascript:alert(1)`;
+"Mathematics Class 10",978-81-7450-482-1,NCERT-MATH-10,Textbooks,NCERT,Editorial,2026,2026-27,Class 10,Mathematics,160.00,150.00,0,0,"Desc",javascript:alert(1)`;
 
       const preview = await catalogImportService.previewImport(csv, { checkDatabase: false });
 
@@ -245,7 +245,7 @@ describe('ABPS Books — Production Catalog Readiness Suite', () => {
 
     it('blocks synthetic STG- prefix SKUs from entering client catalog', async () => {
       const csv = `${validHeader}
-"Core Mathematics",978-81-7450-482-9,STG-TBK-MTH10,Textbooks,NCERT,Editorial,2026,2026-27,Class 10,Mathematics,160.00,150.00,0,0,"Real description",/file.svg`;
+"Core Mathematics",978-81-7450-482-1,STG-TBK-MTH10,Textbooks,NCERT,Editorial,2026,2026-27,Class 10,Mathematics,160.00,150.00,0,0,"Real description",/file.svg`;
 
       const preview = await catalogImportService.previewImport(csv, { checkDatabase: false });
 
@@ -255,7 +255,7 @@ describe('ABPS Books — Production Catalog Readiness Suite', () => {
 
     it('blocks staging placeholder markers in descriptions ([STAGING FIXTURE])', async () => {
       const csv = `${validHeader}
-"Core Mathematics",978-81-7450-482-9,REAL-TBK-MTH10,Textbooks,NCERT,Editorial,2026,2026-27,Class 10,Mathematics,160.00,150.00,0,0,"[STAGING FIXTURE] Synthetic fixture book",/file.svg`;
+"Core Mathematics",978-81-7450-482-1,REAL-TBK-MTH10,Textbooks,NCERT,Editorial,2026,2026-27,Class 10,Mathematics,160.00,150.00,0,0,"[STAGING FIXTURE] Synthetic fixture book",/file.svg`;
 
       const preview = await catalogImportService.previewImport(csv, { checkDatabase: false });
 
@@ -265,7 +265,7 @@ describe('ABPS Books — Production Catalog Readiness Suite', () => {
 
     it('blocks demo placeholder titles starting with "Synthetic "', async () => {
       const csv = `${validHeader}
-"Synthetic Core Mathematics",978-81-7450-482-9,REAL-TBK-MTH10,Textbooks,NCERT,Editorial,2026,2026-27,Class 10,Mathematics,160.00,150.00,0,0,"Real text",/file.svg`;
+"Synthetic Core Mathematics",978-81-7450-482-1,REAL-TBK-MTH10,Textbooks,NCERT,Editorial,2026,2026-27,Class 10,Mathematics,160.00,150.00,0,0,"Real text",/file.svg`;
 
       const preview = await catalogImportService.previewImport(csv, { checkDatabase: false });
 
@@ -282,7 +282,7 @@ describe('ABPS Books — Production Catalog Readiness Suite', () => {
 
     it('defaults imported products to unapproved (isAbpsApproved: false) when omitted', async () => {
       const csv = `${validHeader}
-"Mathematics Class 10",978-81-7450-482-9,NCERT-MATH-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Mathematics,160.00,152.00,0,0,"Desc",/file.svg,`;
+"Mathematics Class 10",978-81-7450-482-1,NCERT-MATH-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Mathematics,160.00,152.00,0,0,"Desc",/file.svg,`;
 
       const preview = await catalogImportService.previewImport(csv, { checkDatabase: false });
 
@@ -293,7 +293,7 @@ describe('ABPS Books — Production Catalog Readiness Suite', () => {
 
     it('honors explicit curriculum approval only when row is 100% valid', async () => {
       const csv = `${validHeader}
-"Mathematics Class 10",978-81-7450-482-9,NCERT-MATH-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Mathematics,160.00,152.00,0,0,"Desc",/file.svg,true`;
+"Mathematics Class 10",978-81-7450-482-1,NCERT-MATH-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Mathematics,160.00,152.00,0,0,"Desc",/file.svg,true`;
 
       const preview = await catalogImportService.previewImport(csv, { checkDatabase: false });
 
@@ -310,7 +310,7 @@ describe('ABPS Books — Production Catalog Readiness Suite', () => {
       const dummyRow = {
         rowNumber: 2,
         title: 'Title',
-        isbn: '978-81-7450-482-9',
+        isbn: '978-81-7450-482-1',
         sku: 'SKU-001',
         category: 'Textbooks',
         categoryId: 'a0000000-0000-4000-a000-000000000001',

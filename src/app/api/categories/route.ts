@@ -3,9 +3,11 @@ import { categoriesService } from '@/server/services/categories.service';
 import { categoryFilterSchema, createCategorySchema } from '@/server/validation/categories';
 import { extractAuthContext, requireAuth, requireRole } from '@/server/auth/guard';
 import { handleApiError, paginatedResponse, successResponse } from '@/server/utils/api-response';
+import { resolveCatalogScope } from '@/server/services/catalog-visibility';
 
 export async function GET(req: NextRequest) {
   try {
+    const scope = await resolveCatalogScope(req);
     const { searchParams } = new URL(req.url);
     const rawParams = {
       search: searchParams.get('search') || undefined,
@@ -18,7 +20,7 @@ export async function GET(req: NextRequest) {
     };
 
     const filters = categoryFilterSchema.parse(rawParams);
-    const result = await categoriesService.listCategories(filters);
+    const result = await categoriesService.listCategories(filters, { publicOnly: scope === 'public' });
     return paginatedResponse(result);
   } catch (error) {
     return handleApiError(error);

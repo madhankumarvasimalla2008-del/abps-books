@@ -2,8 +2,19 @@ import { and, desc, eq, lte, sql } from 'drizzle-orm';
 import { db } from '@/db';
 import { inventory, inventoryMovements, products, branches } from '@/db/schema';
 import { AdjustInventoryInput, InventoryFilterInput, MovementFilterInput } from '../validation/inventory';
+import { BusinessRuleError } from '../errors';
+
+export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export class InventoryRepository {
+  private aggregateAndSortItems(items: Array<{ productId: string; quantity: number }>): Array<[string, number]> {
+    const aggregatedMap = new Map<string, number>();
+    for (const item of items) {
+      aggregatedMap.set(item.productId, (aggregatedMap.get(item.productId) || 0) + item.quantity);
+    }
+    return Array.from(aggregatedMap.entries()).sort(([a], [b]) => a.localeCompare(b));
+  }
+
   async findStock(branchId: string, productId: string) {
     const [row] = await db
       .select()
@@ -149,6 +160,7 @@ export class InventoryRepository {
         .select()
         .from(inventory)
         .where(and(eq(inventory.branchId, input.branchId), eq(inventory.productId, input.productId)))
+        .for('update')
         .limit(1);
 
       const previousQty = existing ? existing.quantityOnHand : 0;
@@ -157,6 +169,14 @@ export class InventoryRepository {
       if (newQty < 0) {
         throw new Error(
           `Insufficient stock. Available: ${previousQty}, Requested reduction: ${Math.abs(input.quantityDelta)}`
+        );
+      }
+
+      // On-hand stock may never drop below what is already reserved for open orders.
+      const reserved = existing ? existing.reservedQuantity : 0;
+      if (newQty < reserved) {
+        throw new Error(
+          `Insufficient stock. ${reserved} unit(s) are reserved for open orders; on-hand stock cannot go below that (requested on-hand: ${newQty})`
         );
       }
 
@@ -209,6 +229,171 @@ export class InventoryRepository {
         newQuantity: newQty,
         movement,
       };
+    });
+  }
+
+  /**
+   * Reserves available stock (quantityOnHand - reservedQuantity) for every item inside `tx`.
+   * Rows are locked FOR UPDATE in a stable (productId) order to avoid deadlocks between concurrent
+   * orders; any shortfall throws and the caller's transaction rolls back every reservation.
+   */
+  async reserveStockWithTx(
+    tx: DbTransaction,
+    branchId: string,
+    items: Array<{ productId: string; quantity: number; label?: string }>
+  ) {
+    const labels = new Map(items.map((i) => [i.productId, i.label]));
+    const sortedEntries = this.aggregateAndSortItems(items);
+
+    for (const [productId, quantity] of sortedEntries) {
+      const [stock] = await tx
+        .select()
+        .from(inventory)
+        .where(and(eq(inventory.branchId, branchId), eq(inventory.productId, productId)))
+        .for('update')
+        .limit(1);
+
+      const available = stock ? stock.quantityOnHand - stock.reservedQuantity : 0;
+      if (!stock || available < quantity) {
+        const name = labels.get(productId) ? `"${labels.get(productId)}"` : `product ${productId}`;
+        throw new BusinessRuleError(
+          `Insufficient available stock for ${name} at branch ${branchId}. Available: ${Math.max(0, available)}, requested: ${quantity}`
+        );
+      }
+
+      await tx
+        .update(inventory)
+        .set({
+          reservedQuantity: stock.reservedQuantity + quantity,
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(inventory.id, stock.id));
+    }
+
+    return true;
+  }
+
+  async reserveStockTx(branchId: string, items: Array<{ productId: string; quantity: number }>) {
+    return await db.transaction(async (tx) => {
+      return await this.reserveStockWithTx(tx, branchId, items);
+    });
+  }
+
+  async releaseStockReservationWithTx(
+    tx: DbTransaction,
+    branchId: string,
+    items: Array<{ productId: string; quantity: number }>
+  ) {
+    const sortedEntries = this.aggregateAndSortItems(items);
+
+    for (const [productId, quantity] of sortedEntries) {
+      const [stock] = await tx
+        .select()
+        .from(inventory)
+        .where(and(eq(inventory.branchId, branchId), eq(inventory.productId, productId)))
+        .for('update')
+        .limit(1);
+
+      if (stock) {
+        const newReserved = Math.max(0, stock.reservedQuantity - quantity);
+        await tx
+          .update(inventory)
+          .set({
+            reservedQuantity: newReserved,
+            updatedAt: new Date().toISOString(),
+          })
+          .where(eq(inventory.id, stock.id));
+      }
+    }
+
+    return true;
+  }
+
+  async releaseStockReservationTx(branchId: string, items: Array<{ productId: string; quantity: number }>) {
+    return await db.transaction(async (tx) => {
+      return await this.releaseStockReservationWithTx(tx, branchId, items);
+    });
+  }
+
+  async deductDispatchedStockWithTx(
+    tx: DbTransaction,
+    branchId: string,
+    items: Array<{ productId: string; quantity: number }>,
+    orderNumber: string,
+    performedBy?: string,
+    consumeReservation = true
+  ) {
+    const sortedEntries = this.aggregateAndSortItems(items);
+
+      for (const [productId, quantity] of sortedEntries) {
+        const [stock] = await tx
+          .select()
+          .from(inventory)
+          .where(and(eq(inventory.branchId, branchId), eq(inventory.productId, productId)))
+          .for('update')
+          .limit(1);
+
+        if (!stock) {
+          throw new BusinessRuleError(
+            `Cannot dispatch: inventory record not found for product ${productId} at branch ${branchId}`
+          );
+        }
+
+        const newOnHand = stock.quantityOnHand - quantity;
+        if (newOnHand < 0) {
+          throw new BusinessRuleError(
+            `Cannot dispatch: insufficient on-hand stock for product ${productId} at branch ${branchId}. On hand: ${stock.quantityOnHand}, required: ${quantity}`
+          );
+        }
+
+        // An order without its own reservation must not consume units reserved by other orders.
+        if (!consumeReservation && stock.quantityOnHand - stock.reservedQuantity < quantity) {
+          throw new BusinessRuleError(
+            `Cannot dispatch: insufficient unreserved stock for product ${productId} at branch ${branchId}. Available: ${Math.max(0, stock.quantityOnHand - stock.reservedQuantity)}, required: ${quantity}`
+          );
+        }
+
+        const newReserved = consumeReservation
+          ? Math.max(0, stock.reservedQuantity - quantity)
+          : stock.reservedQuantity;
+
+        await tx
+          .update(inventory)
+          .set({
+            quantityOnHand: newOnHand,
+            reservedQuantity: newReserved,
+            updatedAt: new Date().toISOString(),
+          })
+          .where(eq(inventory.id, stock.id));
+
+        await tx
+          .insert(inventoryMovements)
+          .values({
+            inventoryId: stock.id,
+            branchId,
+            productId,
+            movementType: 'Outward (Order)',
+            quantity: -quantity,
+            previousQuantity: stock.quantityOnHand,
+            newQuantity: newOnHand,
+            referenceType: 'Order',
+            referenceId: orderNumber,
+            notes: `Dispatched for order ${orderNumber}`,
+            performedBy: performedBy || null,
+          });
+      }
+
+      return true;
+  }
+
+  async deductDispatchedStockTx(
+    branchId: string,
+    items: Array<{ productId: string; quantity: number }>,
+    orderNumber: string,
+    performedBy?: string
+  ) {
+    return await db.transaction(async (tx) => {
+      return await this.deductDispatchedStockWithTx(tx, branchId, items, orderNumber, performedBy);
     });
   }
 }

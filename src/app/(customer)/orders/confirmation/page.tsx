@@ -68,7 +68,7 @@ function ConfirmationContent() {
 
   const isDemo = Boolean(order.isDemo);
   const displayId = order.orderNumber || order.id;
-  const displayBranch = order.branchName || queryBranch || 'School Campus Delivery';
+  const displayBranch = order.branchName || queryBranch || 'Direct Delivery';
   const displayDate = order.createdAt || new Date().toISOString().split('T')[0];
 
   return (
@@ -193,7 +193,7 @@ function ConfirmationContent() {
           <div className="p-3.5 rounded-sm bg-[#FAF8F3] border border-slate-150 space-y-1">
             <span className="font-bold text-[#142C43] block">3. Delivery</span>
             <p className="text-[11px] leading-relaxed text-[#61717B]">
-              Dispatched to your designated school branch location.
+              Dispatched to your designated delivery address.
             </p>
           </div>
         </div>
@@ -201,7 +201,7 @@ function ConfirmationContent() {
         <div className="pt-3 border-t border-[#DDDCD3]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-[#61717B]">
             <Building2 className="w-4 h-4 text-slate-400 shrink-0" />
-            <span>Questions regarding this order? Contact the school textbook coordinator.</span>
+            <span>Questions regarding this order? Contact support.</span>
           </div>
           <Link
             href="/books"

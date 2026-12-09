@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { Truck, HelpCircle, ArrowRight } from 'lucide-react';
@@ -21,12 +21,15 @@ function TrackingPageContent() {
   const [currentQuery, setCurrentQuery] = useState(initialQuery);
   const [hasSearched, setHasSearched] = useState(false);
 
-  useEffect(() => {
+  // Run the search from the URL query on first render and whenever it changes (adjusted during render).
+  const [syncedQuery, setSyncedQuery] = useState<string | null>(null);
+  if (initialQuery !== syncedQuery) {
+    setSyncedQuery(initialQuery);
     if (initialQuery) {
       setCurrentQuery(initialQuery);
       setHasSearched(true);
     }
-  }, [initialQuery]);
+  }
 
   const handleSearch = (query: string) => {
     setCurrentQuery(query);

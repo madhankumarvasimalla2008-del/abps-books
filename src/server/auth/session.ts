@@ -4,6 +4,7 @@ import { authUsers, userRoles, roles, customerProfiles, staffProfiles } from '@/
 import { AuthContext, UserRole } from './types';
 import { ForbiddenError, UnauthorizedError } from '../errors';
 import { createSupabaseClientFromRequest, createSupabaseServerClient } from '@/lib/supabase/server';
+import { EnvValidationError } from '@/lib/env';
 import type { User as SupabaseUser, SupabaseClient } from '@supabase/supabase-js';
 import { normalizeIndianPhone } from '@/lib/phone';
 
@@ -53,7 +54,7 @@ export async function resolveOrCreateAuthUser(supabaseUser: SupabaseUser): Promi
         phoneVerifiedAt: authUsers.phoneVerifiedAt,
       })
       .from(authUsers)
-      .where(and(eq(authUsers.id, userId), isNull(authUsers.deletedAt)))
+      .where(eq(authUsers.id, userId))
       .limit(1),
     db
       .select({
@@ -64,8 +65,8 @@ export async function resolveOrCreateAuthUser(supabaseUser: SupabaseUser): Promi
   ]);
 
   if (existingUser) {
-    // Account Status Gating: Inactive accounts are denied access
-    if (!existingUser.isActive) {
+    // Account Status Gating: Inactive or soft-deleted accounts are denied access
+    if (!existingUser.isActive || existingUser.deletedAt) {
       throw new ForbiddenError('Account is deactivated. Please contact your ABPS administrator.');
     }
 
@@ -278,7 +279,13 @@ export async function resolveAuthContextFromRequest(req: Request): Promise<AuthC
       return await resolveOrCreateAuthUser(supabaseUser);
     }
   } catch (err: unknown) {
-    if (process.env.NODE_ENV !== 'production' || process.env.AUTH_DEBUG === 'true') {
+    if (err instanceof ForbiddenError) {
+      throw err;
+    }
+    if (err instanceof EnvValidationError && process.env.NODE_ENV === 'production') {
+      // Fail closed (unauthenticated) but make the misconfiguration visible. Names only, no values.
+      console.error(`[auth] ${err.message}`);
+    } else if (process.env.NODE_ENV !== 'production' || process.env.AUTH_DEBUG === 'true') {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn('[auth] Unexpected error during session resolution:', msg);
     }

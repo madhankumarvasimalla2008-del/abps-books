@@ -226,7 +226,7 @@ export default function InventoryMovementsPage() {
             <span className="text-[11px] font-medium text-slate-400">Sort:</span>
             <select
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
+              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
               className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600 font-medium"
             >
               <option value="newest">Newest First</option>

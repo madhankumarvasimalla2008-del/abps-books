@@ -79,8 +79,10 @@ function LoginForm() {
   });
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  // Sync error message if query parameters change
-  useEffect(() => {
+  // Sync error message if query parameters change (adjusted during render)
+  const [syncedParams, setSyncedParams] = useState({ errorParam, messageParam });
+  if (syncedParams.errorParam !== errorParam || syncedParams.messageParam !== messageParam) {
+    setSyncedParams({ errorParam, messageParam });
     if (messageParam) {
       setErrorMessage(decodeURIComponent(messageParam.replace(/\+/g, ' ')));
     } else if (errorParam === 'auth_callback_failed') {
@@ -88,7 +90,7 @@ function LoginForm() {
     } else if (errorParam === 'auth_exchange_failed') {
       setErrorMessage('Authentication session could not be established. Please try again.');
     }
-  }, [errorParam, messageParam]);
+  }
 
   // Cooldown countdown effect
   useEffect(() => {

@@ -12,7 +12,8 @@ import {
   ArrowRight,
   ShieldCheck,
 } from 'lucide-react';
-import { MOCK_BRANCHES, MOCK_PRODUCTS, MOCK_ORDERS } from '@/data/mockData';
+import { MOCK_BRANCHES, MOCK_ORDERS } from '@/data/mockData';
+import { useProducts } from '@/context/ProductContext';
 import { Breadcrumbs } from '@/components/ui/Breadcrumbs';
 import { Badge } from '@/components/ui/Badge';
 import { Button, buttonVariants } from '@/components/ui/Button';
@@ -23,10 +24,11 @@ export default function BranchDetailPage({ params }: { params: Promise<{ id: str
   const branch = MOCK_BRANCHES.find((b) => b.id === resolvedParams.id) || MOCK_BRANCHES[0];
 
   const branchOrders = MOCK_ORDERS.filter(
-    (o) => o.branchId === branch.id || o.branchName.includes(branch.city)
+    (o) => o.branchId === branch.id || (o.branchName && o.branchName.includes(branch.city))
   );
 
-  const recommendedBooks = MOCK_PRODUCTS.slice(0, 4);
+  const { products } = useProducts();
+  const recommendedBooks = products.slice(0, 4);
 
   return (
     <div className="space-y-8">

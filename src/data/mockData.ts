@@ -27,7 +27,7 @@ export function createMockTimeline(status: string): OrderTrackingStep[] {
 
   return steps.map((step, index) => ({
     ...step,
-    status: step.status as any,
+    status: step.status as OrderTrackingStep['status'],
     completed: currentIndex >= 0 ? index <= currentIndex : index === 0,
     current: currentIndex >= 0 ? index === currentIndex : false,
     timestamp: currentIndex >= 0 && index <= currentIndex ? new Date(Date.now() - (10 - index) * 86400000).toISOString() : undefined,

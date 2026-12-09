@@ -8,13 +8,14 @@ import {
   ReceivePoItemsInput,
   UpdatePurchaseOrderStatusInput,
 } from '../validation/purchase-orders';
-import { BusinessRuleError, ForbiddenError, NotFoundError } from '../errors';
+import { BusinessRuleError, NotFoundError } from '../errors';
 import { AuthContext } from '../auth/types';
+import { assertBranchAccess, resolveBranchScope } from '../auth/guard';
 
 export class PurchaseOrdersService {
   async listPurchaseOrders(filters: PoFilterInput, ctx?: AuthContext) {
-    if (ctx && (ctx.role === 'branch_admin' || ctx.role === 'warehouse') && ctx.branchId) {
-      filters.branchId = ctx.branchId;
+    if (ctx) {
+      filters.branchId = resolveBranchScope(ctx, filters.branchId, 'You do not have permission to view POs for this branch') ?? filters.branchId;
     }
     return await purchaseOrdersRepository.findMany(filters);
   }
@@ -25,19 +26,18 @@ export class PurchaseOrdersService {
       throw new NotFoundError('Purchase Order', id);
     }
 
-    if (
-      ctx &&
-      (ctx.role === 'branch_admin' || ctx.role === 'warehouse') &&
-      ctx.branchId &&
-      po.targetBranchId !== ctx.branchId
-    ) {
-      throw new ForbiddenError('You do not have permission to view POs for this branch');
+    if (ctx) {
+      assertBranchAccess(ctx, po.targetBranchId, 'You do not have permission to view POs for this branch');
     }
 
     return po;
   }
 
   async createPurchaseOrder(input: CreatePurchaseOrderInput, ctx?: AuthContext) {
+    if (ctx) {
+      assertBranchAccess(ctx, input.targetBranchId, 'You do not have permission to create POs for this branch');
+    }
+
     const supplier = await suppliersRepository.findById(input.supplierId);
     if (!supplier) {
       throw new NotFoundError('Supplier', input.supplierId);
@@ -74,13 +74,8 @@ export class PurchaseOrdersService {
       throw new NotFoundError('Purchase Order', id);
     }
 
-    if (
-      ctx &&
-      (ctx.role === 'branch_admin' || ctx.role === 'warehouse') &&
-      ctx.branchId &&
-      po.targetBranchId !== ctx.branchId
-    ) {
-      throw new ForbiddenError('You do not have permission to update POs for this branch');
+    if (ctx) {
+      assertBranchAccess(ctx, po.targetBranchId, 'You do not have permission to update POs for this branch');
     }
 
     const updated = await purchaseOrdersRepository.updateStatus(id, input.status);
@@ -96,13 +91,8 @@ export class PurchaseOrdersService {
       throw new NotFoundError('Purchase Order', id);
     }
 
-    if (
-      ctx &&
-      (ctx.role === 'branch_admin' || ctx.role === 'warehouse') &&
-      ctx.branchId &&
-      po.targetBranchId !== ctx.branchId
-    ) {
-      throw new ForbiddenError('You do not have permission to receive items for this branch');
+    if (ctx) {
+      assertBranchAccess(ctx, po.targetBranchId, 'You do not have permission to receive items for this branch');
     }
 
     const receiptNumber =

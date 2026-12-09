@@ -1,8 +1,11 @@
 'use client';
 
+import { useDataAccess } from './AuthContext';
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { Shipment, ShipmentStatus, ShipmentMilestone } from '@/types';
 import { MOCK_SHIPMENTS } from '@/data/mockData';
+import { useHydrated } from '@/lib/use-hydrated';
+import { getErrorMessage } from '@/lib/errors';
 
 export interface CreateShipmentInput {
   orderId: string;
@@ -66,9 +69,48 @@ interface ShipmentContextType {
   refreshShipments?: () => Promise<void>;
 }
 
-export function mapApiShipmentToFrontend(item: any): Shipment {
+/** Shipment milestone as returned by /api/shipments. */
+interface ApiShipmentMilestone {
+  id?: string | null;
+  description?: string | null;
+  title?: string | null;
+  status?: string | null;
+  occurredAt?: string | null;
+  timestamp?: string | null;
+  location?: string | null;
+  notes?: string | null;
+}
+
+/** Shipment as returned by /api/shipments. */
+interface ApiShipment {
+  id: string;
+  milestones?: ApiShipmentMilestone[] | null;
+  destinationAddress?: string | null;
+  destinationCity?: string | null;
+  destinationState?: string | null;
+  trackingNumber?: string | null;
+  shipmentNumber?: string | null;
+  orderId: string;
+  orderNumber?: string | null;
+  branchName?: string | null;
+  carrier?: string | null;
+  totalPackages?: number | null;
+  totalWeightKg?: number | null;
+  status?: Shipment['status'] | null;
+  createdAt?: string | null;
+  dispatchDate?: string | null;
+  estimatedDeliveryDate?: string | null;
+  estimatedArrival?: string | null;
+  actualDeliveryDate?: string | null;
+  deliveredDate?: string;
+  notes?: string | null;
+}
+
+export function mapApiShipmentToFrontend(raw: unknown): Shipment {
+  // API JSON boundary: the payload is trusted to follow the documented /api/shipments shape.
+  const item = raw as ApiShipment;
   const milestones: ShipmentMilestone[] = Array.isArray(item.milestones)
-    ? item.milestones.map((m: any) => ({
+    ? item.milestones.map((m) => ({
         id: m.id || `m-${Date.now()}`,
         title: m.description || m.title || `Status: ${m.status}`,
         timestamp: m.occurredAt
@@ -127,6 +169,34 @@ const ShipmentContext = createContext<ShipmentContextType | undefined>(undefined
 
 const SHIPMENTS_STORAGE_KEY = 'abps_admin_shipments_v1';
 
+/** Outcome of one request. `items` is omitted when the current list should be kept. */
+interface ShipmentLoadResult {
+  items?: Shipment[];
+  error?: string;
+}
+
+// Fetch shipments from backend API. Never rejects; failures are reported in the result.
+async function fetchShipmentList(): Promise<ShipmentLoadResult> {
+  try {
+    const response = await fetch('/api/shipments?pageSize=100');
+    if (response.ok) {
+      const json = await response.json();
+      const rawList = json?.data || (Array.isArray(json) ? json : []);
+      if (Array.isArray(rawList) && rawList.length > 0) {
+        return { items: rawList.map(mapApiShipmentToFrontend) };
+      }
+      return { items: process.env.NODE_ENV === 'production' ? [] : MOCK_SHIPMENTS };
+    }
+    return process.env.NODE_ENV !== 'production' ? { items: MOCK_SHIPMENTS } : {};
+  } catch (err) {
+    console.warn('Shipments API fetch fallback:', getErrorMessage(err));
+    return {
+      error: getErrorMessage(err) || 'Error loading shipments',
+      ...(process.env.NODE_ENV !== 'production' ? { items: MOCK_SHIPMENTS } : {}),
+    };
+  }
+}
+
 export function ShipmentProvider({ children }: { children: React.ReactNode }) {
   const [customShipments, setCustomShipments] = useState<Shipment[]>([]);
   const [apiShipments, setApiShipments] = useState<Shipment[]>([]);
@@ -134,8 +204,11 @@ export function ShipmentProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Restore custom shipments from localStorage safely after hydration
-  useEffect(() => {
+  // Restore custom shipments from localStorage once, after hydration
+  const hydrated = useHydrated();
+  const [storageRestored, setStorageRestored] = useState(false);
+  if (hydrated && !storageRestored) {
+    setStorageRestored(true);
     try {
       const saved = localStorage.getItem(SHIPMENTS_STORAGE_KEY);
       if (saved) {
@@ -147,7 +220,7 @@ export function ShipmentProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       console.warn('Could not restore shipment data from storage', err);
     }
-  }, []);
+  }
 
   // Persist custom shipments to localStorage
   useEffect(() => {
@@ -159,43 +232,34 @@ export function ShipmentProvider({ children }: { children: React.ReactNode }) {
     }
   }, [customShipments, isInitialized]);
 
-  // Fetch shipments from backend API
+  // Apply a settled request to state.
+  const applyShipmentLoad = useCallback((result: ShipmentLoadResult) => {
+    if (result.items) setApiShipments(result.items);
+    if (result.error) setError(result.error);
+    setIsLoading(false);
+    setIsInitialized(true);
+  }, []);
+
   const refreshShipments = useCallback(async () => {
     setIsLoading(true);
     setError(null);
-    try {
-      const response = await fetch('/api/shipments?pageSize=100');
-      if (response.ok) {
-        const json = await response.json();
-        const rawList = json?.data || (Array.isArray(json) ? json : []);
-        if (Array.isArray(rawList) && rawList.length > 0) {
-          const mapped = rawList.map(mapApiShipmentToFrontend);
-          setApiShipments(mapped);
-        } else if (process.env.NODE_ENV === 'production') {
-          setApiShipments([]);
-        } else {
-          setApiShipments(MOCK_SHIPMENTS);
-        }
-      } else {
-        if (process.env.NODE_ENV !== 'production') {
-          setApiShipments(MOCK_SHIPMENTS);
-        }
-      }
-    } catch (err: any) {
-      console.warn('Shipments API fetch fallback:', err.message);
-      setError(err.message || 'Error loading shipments');
-      if (process.env.NODE_ENV !== 'production') {
-        setApiShipments(MOCK_SHIPMENTS);
-      }
-    } finally {
-      setIsLoading(false);
-      setIsInitialized(true);
-    }
-  }, []);
+    applyShipmentLoad(await fetchShipmentList());
+  }, [applyShipmentLoad]);
 
+  // Only request data this user can access (avoids guaranteed 401/403 calls on every page load).
+  // Mark the load as started during render when access is granted, then fetch in the effect.
+  const { canLoadStaffData } = useDataAccess();
+  const [loadStartedFor, setLoadStartedFor] = useState(false);
+  if (canLoadStaffData !== loadStartedFor) {
+    setLoadStartedFor(canLoadStaffData);
+    if (canLoadStaffData) {
+      setIsLoading(true);
+      setError(null);
+    }
+  }
   useEffect(() => {
-    refreshShipments();
-  }, [refreshShipments]);
+    if (canLoadStaffData) fetchShipmentList().then(applyShipmentLoad);
+  }, [applyShipmentLoad, canLoadStaffData]);
 
   // Combined shipment list (custom modifications override API/mock data by ID)
   const allShipments: Shipment[] = useMemo(() => {

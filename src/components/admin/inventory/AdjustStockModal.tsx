@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { X, AlertCircle, CheckCircle2, ArrowRight, ShieldAlert } from 'lucide-react';
 import { Product, InventoryMovement } from '@/types';
 import { useInventory } from '@/context/InventoryContext';
@@ -14,8 +14,16 @@ interface AdjustStockModalProps {
   lowStockThreshold: number;
 }
 
-export const AdjustStockModal: React.FC<AdjustStockModalProps> = ({
-  isOpen,
+/**
+ * The form is mounted only while the modal is open, so every opening starts from fresh state
+ * (including a new default reference ID).
+ */
+export const AdjustStockModal: React.FC<AdjustStockModalProps> = ({ isOpen, product, ...formProps }) => {
+  if (!isOpen || !product) return null;
+  return <AdjustStockForm product={product} {...formProps} />;
+};
+
+const AdjustStockForm: React.FC<Omit<AdjustStockModalProps, 'isOpen' | 'product'> & { product: Product }> = ({
   onClose,
   product,
   currentStock,
@@ -27,25 +35,11 @@ export const AdjustStockModal: React.FC<AdjustStockModalProps> = ({
   const [movementType, setMovementType] = useState<InventoryMovement['type']>('Stock Adjustment');
   const [reason, setReason] = useState<string>('Routine stock adjustment');
   const [customReason, setCustomReason] = useState<string>('');
-  const [referenceId, setReferenceId] = useState<string>('');
+  const [referenceId, setReferenceId] = useState<string>(() => `ADJ-${Date.now().toString().slice(-4)}`);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (isOpen) {
-      setAdjustmentStr('0');
-      setMovementType('Stock Adjustment');
-      setReason('Routine stock adjustment');
-      setCustomReason('');
-      setReferenceId(`ADJ-${Date.now().toString().slice(-4)}`);
-      setError(null);
-      setSuccessMessage(null);
-      setIsSubmitting(false);
-    }
-  }, [isOpen]);
-
-  if (!isOpen || !product) return null;
 
   const adjustment = parseInt(adjustmentStr, 10) || 0;
   const resultingStock = currentStock + adjustment;
@@ -180,7 +174,7 @@ export const AdjustStockModal: React.FC<AdjustStockModalProps> = ({
             </label>
             <select
               value={movementType}
-              onChange={(e) => setMovementType(e.target.value as any)}
+              onChange={(e) => setMovementType(e.target.value as typeof movementType)}
               className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600"
             >
               <option value="Stock Adjustment">Stock Adjustment (Cycle Count / Manual)</option>

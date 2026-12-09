@@ -41,7 +41,7 @@ The import process supports both **CSV (RFC 4180 / UTF-8)** and **XLSX (Microsof
 | Column Header | Accepted Aliases | Data Type | Constraint / Rule | Description & Example |
 | :--- | :--- | :--- | :--- | :--- |
 | **Title** | `title`, `book_title`, `textbook_title` | String | Max 255 chars, non-empty | Official textbook title as approved by CBSE/Board.<br>*Ex:* `Mathematics Textbook for Class 10` |
-| **ISBN** | `isbn`, `isbn13`, `isbn10`, `isbn_number` | String | Max 30 chars, valid ISBN-10 or ISBN-13 checksum | International Standard Book Number. Hyphens permitted.<br>*Ex:* `978-81-7450-482-9` |
+| **ISBN** | `isbn`, `isbn13`, `isbn10`, `isbn_number` | String | Max 30 chars, valid ISBN-10 or ISBN-13 checksum | International Standard Book Number. Hyphens permitted.<br>*Ex:* `978-81-7450-482-1` |
 | **SKU** | `sku`, `item_code`, `product_code` | String | Max 50 chars, unique, no `STG-` prefix | Stock Keeping Unit identifier.<br>*Ex:* `NCERT-MATH-10` |
 | **Category** | `category`, `category_name`, `category_slug` | String | Must match active category name or slug | Academic category classification.<br>*Ex:* `Textbooks` or `textbooks` |
 | **Publisher** | `publisher`, `publisher_name` | String | Max 150 chars, non-empty | Publishing house or educational board.<br>*Ex:* `NCERT` |
@@ -165,5 +165,5 @@ The catalog import engine applies the following automated checks during **Dry-Ru
 
 ```csv
 Title,ISBN,SKU,Category,Publisher,Author,Edition,Academic Year,Grade,Subject,MRP,Selling Price,Bulk Discount %,Bulk Threshold,Description,Cover Image URL,Language,Pages,Weight (g),Featured,Approved,Status
-"Mathematics Textbook for Class 10",978-81-7450-482-9,NCERT-MATH-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Mathematics,160.00,152.00,10.00,50,"Official NCERT Mathematics coursebook for Class 10.",/file.svg,English,350,500,false,false,in_stock
+"Mathematics Textbook for Class 10",978-81-7450-482-1,NCERT-MATH-10,Textbooks,NCERT,NCERT Editorial Board,2026 Revised,2026-27,Class 10,Mathematics,160.00,152.00,10.00,50,"Official NCERT Mathematics coursebook for Class 10.",/file.svg,English,350,500,false,false,in_stock
 ```

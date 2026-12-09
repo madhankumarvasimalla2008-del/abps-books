@@ -1,4 +1,5 @@
-import { and, asc, desc, eq, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { hasGlobalAccess, resolveBranchScope } from '../auth/guard';
+import { and, asc, desc, eq, inArray, isNull, lte, ne, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '@/db';
 import {
   orders,
@@ -29,14 +30,13 @@ export class DashboardRepository {
   async getDashboardData(ctx: AuthContext): Promise<DashboardData> {
     // 1. Scoping conditions based on user role and branch
     const orderConditions = [isNull(orders.deletedAt)];
-    const inventoryConditions: any[] = [];
+    const inventoryConditions: SQL[] = [];
 
-    const isBranchScopedStaff =
-      (ctx.role === 'branch_admin' || ctx.role === 'warehouse') && Boolean(ctx.branchId);
-
-    if (isBranchScopedStaff && ctx.branchId) {
-      orderConditions.push(eq(orders.branchId, ctx.branchId));
-      inventoryConditions.push(eq(inventory.branchId, ctx.branchId));
+    // Throws for branch-scoped staff without a branch assignment (never falls back to global).
+    const branchScope = resolveBranchScope(ctx);
+    if (branchScope) {
+      orderConditions.push(eq(orders.branchId, branchScope));
+      inventoryConditions.push(eq(inventory.branchId, branchScope));
     }
 
     const orderWhere = and(...orderConditions);
@@ -242,7 +242,7 @@ export class DashboardRepository {
       })
       .from(orders)
       .innerJoin(authUsers, eq(orders.userId, authUsers.id))
-      .innerJoin(branches, eq(orders.branchId, branches.id))
+      .leftJoin(branches, eq(orders.branchId, branches.id))
       .where(orderWhere)
       .orderBy(desc(orders.createdAt))
       .limit(5);
@@ -283,6 +283,10 @@ export class DashboardRepository {
     const notifConditions = [];
     if (ctx.role === 'customer') {
       notifConditions.push(eq(notifications.userId, ctx.userId));
+    } else if (!hasGlobalAccess(ctx)) {
+      // Branch staff see their own notifications and system-wide notices only, not other users'
+      // order/inventory notifications from other branches.
+      notifConditions.push(or(eq(notifications.userId, ctx.userId), eq(notifications.type, 'system')));
     } else {
       notifConditions.push(
         or(

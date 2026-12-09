@@ -68,9 +68,9 @@ export default function AdminShipmentsPage() {
   const [formTrackingNumber, setFormTrackingNumber] = useState('');
   const [formPackages, setFormPackages] = useState(2);
   const [formWeightKg, setFormWeightKg] = useState(25);
-  const [formDispatchDate, setFormDispatchDate] = useState(new Date().toISOString().split('T')[0]);
+  const [formDispatchDate, setFormDispatchDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [formEstimatedArrival, setFormEstimatedArrival] = useState(
-    new Date(Date.now() + 4 * 86400000).toISOString().split('T')[0]
+    () => new Date(Date.now() + 4 * 86400000).toISOString().split('T')[0]
   );
   const [formNotes, setFormNotes] = useState('');
 

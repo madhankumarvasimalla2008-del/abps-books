@@ -33,6 +33,34 @@ interface AuditLogEntry {
   createdAt: string;
 }
 
+interface AuditLogLoadResult {
+  logs?: AuditLogEntry[];
+  totalPages?: number;
+  totalCount?: number;
+  error?: string;
+}
+
+// Fetch one page of audit logs. Never rejects; failures are reported as `error`.
+async function loadAuditLogs(query: string): Promise<AuditLogLoadResult> {
+  try {
+    const res = await fetch(`/api/audit-logs?${query}`);
+    if (!res.ok) {
+      if (res.status === 403) {
+        throw new Error('Access denied: Insufficient administrative privileges to view audit logs');
+      }
+      throw new Error(`Failed to load audit logs (status: ${res.status})`);
+    }
+    const data = await res.json();
+    return {
+      logs: data.data || [],
+      totalPages: data.pagination?.totalPages || 1,
+      totalCount: data.pagination?.total || 0,
+    };
+  } catch (err: unknown) {
+    return { error: err instanceof Error ? err.message : 'An error occurred while loading audit logs' };
+  }
+}
+
 export default function AdminAuditLogsPage() {
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -47,38 +75,41 @@ export default function AdminAuditLogsPage() {
   const [totalPages, setTotalPages] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
 
+  const params = new URLSearchParams();
+  if (search.trim()) params.append('search', search.trim());
+  if (entityType.trim()) params.append('entityType', entityType.trim());
+  if (action.trim()) params.append('action', action.trim());
+  params.append('page', page.toString());
+  params.append('pageSize', '20');
+  const query = params.toString();
+
+  const applyLogLoad = useCallback((result: AuditLogLoadResult) => {
+    if (result.error) {
+      setError(result.error);
+    } else {
+      setLogs(result.logs ?? []);
+      setTotalPages(result.totalPages ?? 1);
+      setTotalCount(result.totalCount ?? 0);
+    }
+    setLoading(false);
+  }, []);
+
   const fetchLogs = useCallback(async () => {
     setLoading(true);
     setError(null);
-    try {
-      const params = new URLSearchParams();
-      if (search.trim()) params.append('search', search.trim());
-      if (entityType.trim()) params.append('entityType', entityType.trim());
-      if (action.trim()) params.append('action', action.trim());
-      params.append('page', page.toString());
-      params.append('pageSize', '20');
+    applyLogLoad(await loadAuditLogs(query));
+  }, [query, applyLogLoad]);
 
-      const res = await fetch(`/api/audit-logs?${params.toString()}`);
-      if (!res.ok) {
-        if (res.status === 403) {
-          throw new Error('Access denied: Insufficient administrative privileges to view audit logs');
-        }
-        throw new Error(`Failed to load audit logs (status: ${res.status})`);
-      }
-      const data = await res.json();
-      setLogs(data.data || []);
-      setTotalPages(data.pagination?.totalPages || 1);
-      setTotalCount(data.pagination?.total || 0);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'An error occurred while loading audit logs');
-    } finally {
-      setLoading(false);
-    }
-  }, [search, entityType, action, page]);
-
+  // Mark a reload as started during render whenever the filters change, then fetch in the effect.
+  const [loadStartedFor, setLoadStartedFor] = useState(query);
+  if (query !== loadStartedFor) {
+    setLoadStartedFor(query);
+    setLoading(true);
+    setError(null);
+  }
   useEffect(() => {
-    fetchLogs();
-  }, [fetchLogs]);
+    loadAuditLogs(query).then(applyLogLoad);
+  }, [query, applyLogLoad]);
 
   const toggleExpand = (id: string) => {
     setExpandedId(expandedId === id ? null : id);

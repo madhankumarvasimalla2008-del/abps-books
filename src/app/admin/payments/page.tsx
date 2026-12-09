@@ -44,7 +44,7 @@ export default function AdminPaymentsPage() {
       q === '' ||
       o.id.toLowerCase().includes(q) ||
       (o.orderNumber && o.orderNumber.toLowerCase().includes(q)) ||
-      o.branchName.toLowerCase().includes(q) ||
+      (o.branchName && o.branchName.toLowerCase().includes(q)) ||
       (o.paymentReference && o.paymentReference.toLowerCase().includes(q));
 
     const matchStatus = statusFilter === 'all' || o.paymentStatus === statusFilter;

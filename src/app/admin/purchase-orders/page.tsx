@@ -189,7 +189,7 @@ export default function AdminPurchaseOrdersPage() {
     });
   };
 
-  const handleItemChange = (index: number, field: keyof NewItemLine, value: any) => {
+  const handleItemChange = <K extends keyof NewItemLine>(index: number, field: K, value: NewItemLine[K]) => {
     setFormItems((prev) => {
       const updated = [...prev];
       updated[index] = {

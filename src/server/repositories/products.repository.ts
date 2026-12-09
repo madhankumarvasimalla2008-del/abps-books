@@ -1,11 +1,27 @@
-import { and, desc, asc, eq, gte, lte, ilike, or, sql, isNull } from 'drizzle-orm';
+import { and, desc, asc, eq, gte, lte, ilike, or, sql, isNull, notInArray, SQL } from 'drizzle-orm';
 import { db } from '@/db';
 import { products, categories } from '@/db/schema';
 import { CreateProductInput, ProductFilterInput, UpdateProductInput } from '../validation/products';
+import { PUBLICLY_HIDDEN_PRODUCT_STATUSES } from '../services/catalog-visibility';
+
+export interface ProductQueryOptions {
+  /** Restrict results to products customers may see (see catalog-visibility.ts). */
+  publicOnly?: boolean;
+}
+
+/** SQL conditions mirroring isPubliclyVisibleProduct(); requires a join on categories. */
+export function publicProductConditions(): SQL[] {
+  return [
+    isNull(products.deletedAt),
+    eq(products.isAbpsApproved, true),
+    notInArray(products.status, [...PUBLICLY_HIDDEN_PRODUCT_STATUSES]),
+    eq(categories.isActive, true),
+  ];
+}
 
 export class ProductsRepository {
-  async findMany(filters: ProductFilterInput) {
-    const conditions = [isNull(products.deletedAt)];
+  async findMany(filters: ProductFilterInput, options: ProductQueryOptions = {}) {
+    const conditions: SQL[] = options.publicOnly ? publicProductConditions() : [isNull(products.deletedAt)];
 
     if (filters.categoryId) {
       conditions.push(eq(products.categoryId, filters.categoryId));
@@ -57,6 +73,7 @@ export class ProductsRepository {
     const [totalRes] = await db
       .select({ count: sql<number>`count(*)::int` })
       .from(products)
+      .innerJoin(categories, eq(products.categoryId, categories.id))
       .where(whereClause);
 
     const total = totalRes?.count || 0;
@@ -94,7 +111,7 @@ export class ProductsRepository {
         updatedAt: products.updatedAt,
       })
       .from(products)
-      .leftJoin(categories, eq(products.categoryId, categories.id))
+      .innerJoin(categories, eq(products.categoryId, categories.id))
       .where(whereClause);
 
     const sortOrder = filters.sortOrder === 'asc' ? asc : desc;
@@ -146,6 +163,7 @@ export class ProductsRepository {
         isFeatured: products.isFeatured,
         isAbpsApproved: products.isAbpsApproved,
         status: products.status,
+        categoryIsActive: categories.isActive,
         createdAt: products.createdAt,
         updatedAt: products.updatedAt,
       })

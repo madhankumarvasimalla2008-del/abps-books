@@ -1,6 +1,6 @@
 import { db } from '@/db';
 import { products, categories } from '@/db/schema';
-import { eq, inArray, isNull, and } from 'drizzle-orm';
+import { eq, inArray, isNull, and, sql } from 'drizzle-orm';
 import {
   parseCsvContent,
   canonicalizeRow,
@@ -8,6 +8,14 @@ import {
   normalizeGrade,
   normalizeSubject,
   SUPPORTED_PRODUCT_STATUSES,
+  CATALOG_IMPORT_LIMITS,
+  ParsedCatalogSheet,
+  validateCatalogHeaders,
+  parseStrictDecimal,
+  parseStrictInteger,
+  parseStrictBoolean,
+  isSafeCoverImageReference,
+  SPREADSHEET_ERROR_VALUE,
   ValidatedCatalogItem,
   CatalogRowValidationError,
   CatalogImportPreviewResult,
@@ -24,10 +32,39 @@ export class CatalogImportService {
    * Requirement 6: Enforces review/approval requirements.
    */
   async previewImport(
-    csvContent: string,
+    input: string | ParsedCatalogSheet,
     options: { checkDatabase?: boolean } = { checkDatabase: true }
   ): Promise<CatalogImportPreviewResult> {
-    const { rows } = parseCsvContent(csvContent);
+    const sheet: ParsedCatalogSheet = typeof input === 'string' ? { ...parseCsvContent(input), format: 'csv' } : input;
+    const { rows } = sheet;
+
+    if (rows.length > CATALOG_IMPORT_LIMITS.maxRows) {
+      throw new ValidationError(
+        `The file contains ${rows.length} data rows; the maximum per import is ${CATALOG_IMPORT_LIMITS.maxRows}. Split it into smaller files.`
+      );
+    }
+
+    const headerCheck = validateCatalogHeaders(sheet.headers);
+    const duplicates = { skuInFile: 0, skuInCatalog: 0, isbnInFile: 0, isbnInCatalog: 0 };
+    if (headerCheck.errors.length > 0) {
+      return {
+        dryRun: true,
+        sourceFormat: sheet.format,
+        fileErrors: headerCheck.errors,
+        fileWarnings: headerCheck.warnings,
+        duplicates,
+        totalRows: rows.length,
+        validCount: 0,
+        invalidCount: 0,
+        warningCount: 0,
+        hasBlockingErrors: true,
+        categoriesReferenced: [],
+        publishers: [],
+        gradeLevels: [],
+        validRows: [],
+        invalidRows: [],
+      };
+    }
 
     const validRows: ValidatedCatalogItem[] = [];
     const invalidRows: CatalogRowValidationError[] = [];
@@ -56,13 +93,14 @@ export class CatalogImportService {
           dbCategories.set(cat.name.toLowerCase(), cat);
           dbCategories.set(cat.slug.toLowerCase(), cat);
         }
-      } catch (err) {
-        console.warn('Notice: Unable to query database categories directly, using standard catalog categories.');
+      } catch {
+        // Never validate against placeholder categories when the real catalogue is unavailable.
+        throw new ValidationError('Unable to load catalogue categories for validation. Please try again.');
       }
     }
 
-    // Default institutional categories if DB categories empty or in unit test
-    if (dbCategories.size === 0) {
+    // Offline validation only (checkDatabase: false, used by tests/tools): standard institutional categories.
+    if (!options.checkDatabase) {
       const standardCategories = [
         { id: 'a0000000-0000-4000-a000-000000000001', name: 'Textbooks', slug: 'textbooks' },
         { id: 'a0000000-0000-4000-a000-000000000002', name: 'Reference Books', slug: 'reference-books' },
@@ -83,7 +121,8 @@ export class CatalogImportService {
       .map((r) => canonicalizeRow(r).sku?.toUpperCase().trim())
       .filter((s): s is string => Boolean(s));
 
-    const existingDbProductsMap = new Map<string, { id: string; title: string; sku: string }>();
+    // Case-insensitive, and including archived (soft-deleted) products: SKUs are unique forever.
+    const existingDbProductsMap = new Map<string, { id: string; title: string; sku: string; deletedAt: string | null }>();
     if (options.checkDatabase && batchSkus.length > 0) {
       try {
         const found = await db
@@ -91,25 +130,56 @@ export class CatalogImportService {
             id: products.id,
             title: products.title,
             sku: products.sku,
+            deletedAt: products.deletedAt,
           })
           .from(products)
-          .where(and(inArray(products.sku, batchSkus), isNull(products.deletedAt)));
+          .where(inArray(sql`upper(${products.sku})`, batchSkus));
 
         for (const item of found) {
           existingDbProductsMap.set(item.sku.toUpperCase(), item);
         }
-      } catch (err) {
-        console.warn('Notice: Unable to check existing product SKUs in database during dry-run.');
+      } catch {
+        throw new ValidationError('Unable to check existing catalogue SKUs. Please try again.');
+      }
+    }
+
+    // Existing products sharing an ISBN (compared without hyphens/spaces) — reported, never overwritten.
+    const batchIsbns = Array.from(
+      new Set(
+        rows
+          .map((r) => canonicalizeRow(r).isbn)
+          .filter((v): v is string => Boolean(v))
+          .map((v) => v.replace(/[-\s]/g, '').toUpperCase())
+      )
+    );
+    const existingIsbnMap = new Map<string, { id: string; sku: string; title: string }>();
+    if (options.checkDatabase && batchIsbns.length > 0) {
+      const normalizedIsbn = sql<string>`upper(regexp_replace(${products.isbn}, '[-[:space:]]', '', 'g'))`;
+      try {
+        const found = await db
+          .select({ id: products.id, sku: products.sku, title: products.title, isbn: normalizedIsbn })
+          .from(products)
+          .where(and(inArray(normalizedIsbn, batchIsbns), isNull(products.deletedAt)));
+        for (const item of found) existingIsbnMap.set(item.isbn, item);
+      } catch {
+        throw new ValidationError('Unable to check existing catalogue ISBNs. Please try again.');
       }
     }
 
     // Process row by row (line index starts at 2 because row 1 is header)
     for (let index = 0; index < rows.length; index++) {
-      const rowNumber = index + 2;
+      const rowNumber = sheet.rowNumbers?.[index] ?? index + 2;
       const rawRow = rows[index];
       const row = canonicalizeRow(rawRow);
       const rowErrors: string[] = [];
       const rowWarnings: string[] = [];
+
+      // 0. Spreadsheet error values (#REF!, #N/A, ...) are never imported as data
+      for (const [column, value] of Object.entries(rawRow)) {
+        if (SPREADSHEET_ERROR_VALUE.test(value.trim())) {
+          rowErrors.push(`Column "${column}" contains the spreadsheet error value ${value.trim()}. Fix the formula or enter the value directly.`);
+        }
+      }
 
       // 1. Required string fields checks
       const title = row.title;
@@ -147,6 +217,13 @@ export class CatalogImportService {
         rowErrors.push('Missing required field: Academic Year (e.g., "2026-27")');
       } else if (academicYear.length > 20) {
         rowErrors.push('Academic year exceeds maximum length of 20 characters');
+      } else if (!/^\d{4}\s*[-–/]\s*(\d{2}|\d{4})$/.test(academicYear)) {
+        rowWarnings.push(`Academic year '${academicYear}' is not in the usual "2026-27" format. Please verify.`);
+      }
+
+      const language = row.language || 'English';
+      if (language.length > 50) {
+        rowErrors.push('Language exceeds maximum length of 50 characters');
       }
 
       // 2. SKU and Duplicate Identifiers (Requirement 2 & 5)
@@ -172,6 +249,7 @@ export class CatalogImportService {
 
         // Duplicate SKU within current upload batch
         if (seenSkusInBatch.has(rawSku)) {
+          duplicates.skuInFile++;
           const prevRow = seenSkusInBatch.get(rawSku);
           rowErrors.push(
             `Duplicate SKU '${rawSku}' detected within file (first defined on row ${prevRow}). Each textbook must have a unique SKU.`
@@ -182,9 +260,10 @@ export class CatalogImportService {
 
         // Duplicate SKU against existing production catalog (Requirement 5: Never overwrite silently)
         if (existingDbProductsMap.has(rawSku)) {
+          duplicates.skuInCatalog++;
           const existing = existingDbProductsMap.get(rawSku)!;
           rowErrors.push(
-            `SKU '${rawSku}' already exists in production catalog (Product ID: ${existing.id}, "${existing.title}"). Overwriting existing catalog products is strictly prohibited.`
+            `SKU '${rawSku}' already exists in production catalog${existing.deletedAt ? ' (archived product)' : ''} (Product ID: ${existing.id}, "${existing.title}"). Overwriting existing catalog products is strictly prohibited.`
           );
         }
       }
@@ -194,7 +273,7 @@ export class CatalogImportService {
       if (!rawIsbn) {
         rowErrors.push('Missing required field: ISBN');
       } else {
-        const isbnRes = validateIsbn(rawIsbn);
+        const isbnRes = validateIsbn(rawIsbn, { strictChecksum: true });
         if (!isbnRes.valid) {
           rowErrors.push(`Invalid ISBN: ${isbnRes.error}`);
         } else {
@@ -202,7 +281,15 @@ export class CatalogImportService {
             rowWarnings.push(isbnRes.warning);
           }
           const cleanIsbn = isbnRes.cleanIsbn;
+          const existingIsbn = existingIsbnMap.get(cleanIsbn);
+          if (existingIsbn) {
+            duplicates.isbnInCatalog++;
+            rowWarnings.push(
+              `ISBN '${rawIsbn}' is already used by catalogue product "${existingIsbn.title}" (SKU ${existingIsbn.sku}). Confirm this is a different title or edition.`
+            );
+          }
           if (seenIsbnsInBatch.has(cleanIsbn)) {
+            duplicates.isbnInFile++;
             const prevRow = seenIsbnsInBatch.get(cleanIsbn);
             rowWarnings.push(
               `ISBN '${rawIsbn}' is duplicated in row ${prevRow}. Confirm if multiple SKUs share this ISBN.`
@@ -270,18 +357,18 @@ export class CatalogImportService {
       if (!rawMrp) {
         rowErrors.push('Missing required field: MRP (Maximum Retail Price)');
       } else {
-        numMrp = parseFloat(rawMrp.replace(/[^0-9.]/g, ''));
-        if (isNaN(numMrp) || numMrp < 0 || !isFinite(numMrp)) {
-          rowErrors.push(`Invalid MRP '${rawMrp}': Must be a valid non-negative number`);
+        numMrp = parseStrictDecimal(rawMrp) ?? NaN;
+        if (isNaN(numMrp) || numMrp > 99999999.99) {
+          rowErrors.push(`Invalid MRP '${rawMrp}': Must be a valid non-negative number with at most 2 decimal places`);
         }
       }
 
       if (!rawSellingPrice) {
         rowErrors.push('Missing required field: Selling Price');
       } else {
-        numSellingPrice = parseFloat(rawSellingPrice.replace(/[^0-9.]/g, ''));
-        if (isNaN(numSellingPrice) || numSellingPrice < 0 || !isFinite(numSellingPrice)) {
-          rowErrors.push(`Invalid Selling Price '${rawSellingPrice}': Must be a valid non-negative number`);
+        numSellingPrice = parseStrictDecimal(rawSellingPrice) ?? NaN;
+        if (isNaN(numSellingPrice) || numSellingPrice > 99999999.99) {
+          rowErrors.push(`Invalid Selling Price '${rawSellingPrice}': Must be a valid non-negative number with at most 2 decimal places`);
         }
       }
 
@@ -298,8 +385,8 @@ export class CatalogImportService {
       // 7. Bulk Discount & Quantity Consistency (Requirement 2)
       let numBulkDiscount = 0;
       if (row.bulkDiscountPercent) {
-        numBulkDiscount = parseFloat(row.bulkDiscountPercent.replace(/[^0-9.]/g, ''));
-        if (isNaN(numBulkDiscount) || numBulkDiscount < 0 || numBulkDiscount > 100) {
+        numBulkDiscount = parseStrictDecimal(row.bulkDiscountPercent.replace(/%\s*$/, '')) ?? NaN;
+        if (isNaN(numBulkDiscount) || numBulkDiscount > 100) {
           rowErrors.push(
             `Invalid bulk discount '${row.bulkDiscountPercent}': Must be a percentage between 0% and 100%`
           );
@@ -308,15 +395,15 @@ export class CatalogImportService {
 
       let numBulkThreshold = 0;
       if (row.bulkThreshold) {
-        numBulkThreshold = parseInt(row.bulkThreshold.replace(/[^0-9]/g, ''), 10);
-        if (isNaN(numBulkThreshold) || numBulkThreshold < 0) {
+        numBulkThreshold = parseStrictInteger(row.bulkThreshold) ?? NaN;
+        if (isNaN(numBulkThreshold)) {
           rowErrors.push(
             `Invalid bulk threshold '${row.bulkThreshold}': Must be a non-negative integer quantity`
           );
         }
       }
 
-      if (numBulkDiscount > 0 && numBulkThreshold <= 0) {
+      if (numBulkDiscount > 0 && !(numBulkThreshold > 0)) {
         rowErrors.push(
           `Discount tier inconsistency: A bulk discount of ${numBulkDiscount}% was specified, but bulkThreshold is 0 or missing. Please specify the minimum qualifying quantity.`
         );
@@ -330,9 +417,7 @@ export class CatalogImportService {
       // 8. Image Reference Validation (Requirement 2)
       const coverImageUrl = row.coverImageUrl || '';
       if (coverImageUrl) {
-        const isRelativePath = coverImageUrl.startsWith('/');
-        const isHttpUrl = coverImageUrl.startsWith('http://') || coverImageUrl.startsWith('https://');
-        if (!isRelativePath && !isHttpUrl) {
+        if (!isSafeCoverImageReference(coverImageUrl)) {
           rowErrors.push(
             `Invalid cover image reference '${coverImageUrl}': Must be a valid absolute URL (http:// or https://) or an application asset path starting with '/' (e.g. '/images/books/math10.jpg')`
           );
@@ -346,7 +431,7 @@ export class CatalogImportService {
           'Description contains synthetic fixture markers ("[STAGING FIXTURE]"). Real catalog products must contain genuine synopsis text.'
         );
       }
-      if (title && (title.startsWith('Synthetic ') || title.startsWith('Demo '))) {
+      if (title && (title.startsWith('Synthetic ') || title.startsWith('Demo ') || title.includes('[STAGING FIXTURE]'))) {
         rowErrors.push(
           `Title '${title}' appears to be a synthetic demo placeholder. Real catalog products must contain authentic textbook titles.`
         );
@@ -355,7 +440,7 @@ export class CatalogImportService {
       // 10. Optional Numeric Fields (Pages, Weight)
       let pages: number | null = null;
       if (row.pages) {
-        const p = parseInt(row.pages, 10);
+        const p = parseStrictInteger(row.pages) ?? NaN;
         if (isNaN(p) || p <= 0) {
           rowErrors.push(`Pages '${row.pages}' must be a positive integer`);
         } else {
@@ -365,7 +450,7 @@ export class CatalogImportService {
 
       let weightGrams = 300;
       if (row.weightGrams) {
-        const w = parseInt(row.weightGrams, 10);
+        const w = parseStrictInteger(row.weightGrams) ?? NaN;
         if (isNaN(w) || w <= 0) {
           rowErrors.push(`Weight in grams '${row.weightGrams}' must be a positive integer`);
         } else {
@@ -375,7 +460,7 @@ export class CatalogImportService {
 
       // 11. Status and Approval (Requirement 6: Never publish unless reviewed & approved)
       const rawStatus = (row.status?.toLowerCase() || 'in_stock') as ValidatedCatalogItem['status'];
-      if (!SUPPORTED_PRODUCT_STATUSES.includes(rawStatus as any)) {
+      if (!(SUPPORTED_PRODUCT_STATUSES as readonly string[]).includes(rawStatus)) {
         rowErrors.push(
           `Status '${row.status}' is invalid. Supported statuses: ${SUPPORTED_PRODUCT_STATUSES.join(', ')}`
         );
@@ -383,9 +468,17 @@ export class CatalogImportService {
 
       // Requirement 6: Newly imported products default to unapproved (isAbpsApproved: false)
       // unless all required business fields are present AND explicitly flagged.
-      const rawApproved = row.isAbpsApproved?.toLowerCase();
+      const isFeatured = parseStrictBoolean(row.isFeatured);
+      if (isFeatured === null) {
+        rowErrors.push(`Featured value '${row.isFeatured}' is invalid. Use true/false, yes/no or 1/0.`);
+      }
+      const approvedFlag = parseStrictBoolean(row.isAbpsApproved);
+      if (approvedFlag === null) {
+        rowErrors.push(`Approved value '${row.isAbpsApproved}' is invalid. Use true/false, yes/no or 1/0.`);
+      }
+
       let isAbpsApproved = false;
-      if (rawApproved === 'true' || rawApproved === '1' || rawApproved === 'yes') {
+      if (approvedFlag === true) {
         // Explicit approval requested in file
         if (rowErrors.length === 0) {
           isAbpsApproved = true;
@@ -422,14 +515,14 @@ export class CatalogImportService {
           subject: normalizedSubject!,
           description: description,
           coverImageUrl: coverImageUrl || null,
-          language: row.language || 'English',
+          language,
           pages,
           weightGrams,
           mrp: numMrp,
           sellingPrice: numSellingPrice,
           bulkDiscountPercent: numBulkDiscount,
           bulkThreshold: numBulkThreshold,
-          isFeatured: row.isFeatured === 'true' || row.isFeatured === '1',
+          isFeatured: isFeatured === true,
           isAbpsApproved,
           status: rawStatus,
           warnings: rowWarnings,
@@ -444,6 +537,10 @@ export class CatalogImportService {
 
     return {
       dryRun: true,
+      sourceFormat: sheet.format,
+      fileErrors: [],
+      fileWarnings: headerCheck.warnings,
+      duplicates,
       totalRows,
       validCount,
       invalidCount,
@@ -470,6 +567,8 @@ export class CatalogImportService {
     context: { userId: string; role: string; autoApprove?: boolean }
   ): Promise<{
     importedCount: number;
+    approvedCount: number;
+    pendingReviewCount: number;
     products: Array<{ id: string; sku: string; title: string; isAbpsApproved: boolean }>;
   }> {
     if (!context || context.role !== 'admin') {
@@ -480,69 +579,80 @@ export class CatalogImportService {
       throw new ValidationError('No valid product rows provided for import.');
     }
 
-    // Double-check no SKUs already exist in the database (concurrency lock)
-    const skusToImport = validRows.map((r) => r.sku);
-    const existingCollisions = await db
-      .select({ sku: products.sku })
-      .from(products)
-      .where(and(inArray(products.sku, skusToImport), isNull(products.deletedAt)));
-
-    if (existingCollisions.length > 0) {
-      const collidingSkus = existingCollisions.map((c) => c.sku).join(', ');
-      throw new ConflictError(
-        `Import aborted: The following SKUs already exist in the catalog master: [${collidingSkus}]. Silent overwriting is prohibited.`
-      );
-    }
-
-    // Insert each valid product row
-    const createdList: Array<{ id: string; sku: string; title: string; isAbpsApproved: boolean }> = [];
-
     for (const item of validRows) {
       if (!item.categoryId) {
         throw new ValidationError(`Category ID missing for SKU '${item.sku}'`);
       }
-
-      // If autoApprove flag is set by admin, approve; otherwise respect row approval status
-      const approvedState = context.autoApprove ? true : item.isAbpsApproved;
-
-      const [created] = await db
-        .insert(products)
-        .values({
-          title: item.title,
-          isbn: item.isbn,
-          sku: item.sku,
-          categoryId: item.categoryId,
-          publisher: item.publisher,
-          author: item.author,
-          edition: item.edition,
-          academicYear: item.academicYear,
-          grade: item.grade,
-          subject: item.subject,
-          description: item.description || null,
-          coverImageUrl: item.coverImageUrl || null,
-          language: item.language,
-          pages: item.pages,
-          weightGrams: item.weightGrams,
-          mrp: item.mrp.toFixed(2),
-          sellingPrice: item.sellingPrice.toFixed(2),
-          bulkDiscountPercent: item.bulkDiscountPercent.toFixed(2),
-          bulkThreshold: item.bulkThreshold,
-          isFeatured: item.isFeatured,
-          isAbpsApproved: approvedState,
-          status: item.status,
-        })
-        .returning({
-          id: products.id,
-          sku: products.sku,
-          title: products.title,
-          isAbpsApproved: products.isAbpsApproved,
-        });
-
-      createdList.push(created);
     }
 
+    // One transaction: either every row is created or none is (no partial imports).
+    // Only `products` is written — inventory is never touched by catalogue import.
+    let createdList: Array<{ id: string; sku: string; title: string; isAbpsApproved: boolean }>;
+    try {
+      createdList = await db.transaction(async (tx) => {
+        // Re-check SKU collisions inside the transaction (never overwrite existing products).
+        const skusToImport = validRows.map((r) => r.sku);
+        const existingCollisions = await tx
+          .select({ sku: products.sku })
+          .from(products)
+          .where(inArray(sql`upper(${products.sku})`, skusToImport.map((s) => s.toUpperCase())));
+
+        if (existingCollisions.length > 0) {
+          const collidingSkus = existingCollisions.map((c) => c.sku).join(', ');
+          throw new ConflictError(
+            `Import aborted: The following SKUs already exist in the catalog master: [${collidingSkus}]. Silent overwriting is prohibited.`
+          );
+        }
+
+        return await tx
+          .insert(products)
+          .values(
+            validRows.map((item) => ({
+              title: item.title,
+              isbn: item.isbn,
+              sku: item.sku,
+              categoryId: item.categoryId!,
+              publisher: item.publisher,
+              author: item.author,
+              edition: item.edition,
+              academicYear: item.academicYear,
+              grade: item.grade,
+              subject: item.subject,
+              description: item.description || null,
+              coverImageUrl: item.coverImageUrl || null,
+              language: item.language,
+              pages: item.pages,
+              weightGrams: item.weightGrams,
+              mrp: item.mrp.toFixed(2),
+              sellingPrice: item.sellingPrice.toFixed(2),
+              bulkDiscountPercent: item.bulkDiscountPercent.toFixed(2),
+              bulkThreshold: item.bulkThreshold,
+              isFeatured: item.isFeatured,
+              // Explicit admin sign-off approves every row; otherwise the per-row (fully validated) flag.
+              isAbpsApproved: context.autoApprove ? true : item.isAbpsApproved,
+              status: item.status,
+            }))
+          )
+          .returning({
+            id: products.id,
+            sku: products.sku,
+            title: products.title,
+            isAbpsApproved: products.isAbpsApproved,
+          });
+      });
+    } catch (err) {
+      // A concurrent import created one of these SKUs between the check and the insert.
+      if ((err as { code?: string })?.code === '23505' || (err as { cause?: { code?: string } })?.cause?.code === '23505') {
+        throw new ConflictError('Import aborted: one or more SKUs were created by another import in the meantime. Run the preview again.');
+      }
+      throw err;
+    }
+
+    const approvedCount = createdList.filter((p) => p.isAbpsApproved).length;
     return {
       importedCount: createdList.length,
+      approvedCount,
+      pendingReviewCount: createdList.length - approvedCount,
       products: createdList,
     };
   }

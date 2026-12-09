@@ -13,21 +13,23 @@ export default function NewProductPage() {
   const { addProduct } = useProducts();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const handleSubmit = (data: CreateProductInput) => {
+  const handleSubmit = async (data: CreateProductInput) => {
     setIsSubmitting(true);
+    setErrorMessage(null);
 
-    try {
-      const created = addProduct(data);
-      setSuccessMessage(`"${created.title}" successfully added to the catalog!`);
-
-      setTimeout(() => {
-        router.push('/admin/products');
-      }, 1000);
-    } catch (err) {
-      console.error('Failed to add product:', err);
+    const result = await addProduct(data);
+    if (!result.success || !result.product) {
+      setErrorMessage(result.error || 'The product could not be saved.');
       setIsSubmitting(false);
+      return;
     }
+
+    setSuccessMessage(`"${result.product.title}" successfully added to the catalog!`);
+    setTimeout(() => {
+      router.push('/admin/products');
+    }, 1000);
   };
 
   return (
@@ -59,9 +61,15 @@ export default function NewProductPage() {
         </div>
       )}
 
+      {errorMessage && (
+        <div role="alert" className="p-4 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 font-medium">
+          Product was not saved: {errorMessage}
+        </div>
+      )}
+
       {/* Reusable Product Form */}
       <ProductForm
-        onSubmit={handleSubmit as any}
+        onSubmit={handleSubmit}
         isSubmitting={isSubmitting}
         mode="create"
       />

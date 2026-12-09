@@ -34,7 +34,7 @@ export default function CustomerOrdersPage() {
       const matchesSearch =
         q === '' ||
         order.id.toLowerCase().includes(q) ||
-        order.branchName.toLowerCase().includes(q) ||
+        (order.branchName && order.branchName.toLowerCase().includes(q)) ||
         order.items.some(
           (item) =>
             item.title?.toLowerCase().includes(q) ||

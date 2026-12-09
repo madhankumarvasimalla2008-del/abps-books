@@ -4,14 +4,16 @@ export function isGeolocationSupported(): boolean {
   return typeof window !== 'undefined' && 'geolocation' in navigator;
 }
 
-export function formatGeolocationErrorMessage(error: any): string {
+export function formatGeolocationErrorMessage(error: unknown): string {
   if (!error) {
     return 'An unexpected error occurred while requesting your location. Please enter your address manually.';
   }
 
+  const { code, message } = typeof error === 'object' ? (error as { code?: unknown; message?: unknown }) : {};
+
   // Handle standard GeolocationPositionError codes
-  if (typeof error.code === 'number') {
-    switch (error.code) {
+  if (typeof code === 'number') {
+    switch (code) {
       case 1: // PERMISSION_DENIED
         return 'Location permission was denied. Please enable location access in your browser or device settings, or enter your address manually.';
       case 2: // POSITION_UNAVAILABLE
@@ -23,8 +25,8 @@ export function formatGeolocationErrorMessage(error: any): string {
     }
   }
 
-  if (error.message && typeof error.message === 'string') {
-    return error.message;
+  if (message && typeof message === 'string') {
+    return message;
   }
 
   return 'Unable to retrieve your current location. Please enter your address manually.';

@@ -117,7 +117,7 @@ export default function CustomerOrderDetailPage({
             </span>
             <span>•</span>
             <span className="flex items-center gap-1">
-              <Building2 className="w-3.5 h-3.5 text-slate-400" /> {activeOrder.branchName}
+              <Building2 className="w-3.5 h-3.5 text-slate-400" /> {activeOrder.branchName || 'Direct Delivery'}
             </span>
             {poRef && (
               <>
