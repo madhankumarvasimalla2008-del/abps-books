@@ -21,7 +21,15 @@ import {
 import { AdminPageHeader } from '@/components/admin/AdminPageHeader';
 import { Button, buttonVariants } from '@/components/ui/Button';
 import { useProducts } from '@/context/ProductContext';
-import { CatalogImportPreviewResult, ValidatedCatalogItem, CatalogRowValidationError } from '@/server/validation/catalog-import';
+import { CATALOG_IMPORT_LIMITS, CatalogImportPreviewResult } from '@/server/validation/catalog-import';
+
+const MAX_UPLOAD_MB = CATALOG_IMPORT_LIMITS.maxFileBytes / (1024 * 1024);
+
+/** Extracts a readable message from the API error envelope `{ error: { message } }`. */
+function apiErrorMessage(json: { error?: string | { message?: string }; message?: string } | null, fallback: string): string {
+  if (typeof json?.error === 'string') return json.error;
+  return json?.error?.message || json?.message || fallback;
+}
 
 export default function AdminCatalogImportPage() {
   const router = useRouter();
@@ -29,13 +37,14 @@ export default function AdminCatalogImportPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [csvContent, setCsvContent] = useState<string>('');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fileName, setFileName] = useState<string>('');
-  const [activeTab, setActiveTab] = useState<'valid' | 'invalid'>('valid');
+  const [activeTab, setActiveTab] = useState<'valid' | 'invalid' | 'warnings'>('valid');
 
   const [isLoadingPreview, setIsLoadingPreview] = useState<boolean>(false);
   const [isCommitting, setIsCommitting] = useState<boolean>(false);
   const [previewResult, setPreviewResult] = useState<CatalogImportPreviewResult | null>(null);
-  const [commitSuccess, setCommitSuccess] = useState<{ count: number } | null>(null);
+  const [commitSuccess, setCommitSuccess] = useState<{ count: number; approved: number; pending: number } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [confirmCommit, setConfirmCommit] = useState<boolean>(false);
   const [autoApproveCurriculum, setAutoApproveCurriculum] = useState<boolean>(false);
@@ -44,24 +53,48 @@ export default function AdminCatalogImportPage() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    setFileName(file.name);
     setErrorMessage(null);
     setCommitSuccess(null);
     setPreviewResult(null);
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const text = event.target?.result as string;
-      setCsvContent(text);
-    };
-    reader.onerror = () => {
-      setErrorMessage('Failed to read the selected file. Please ensure it is a valid text or CSV file.');
-    };
-    reader.readAsText(file);
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith('.csv') && !lower.endsWith('.xlsx')) {
+      setErrorMessage('Unsupported file type. Upload a .csv or .xlsx file (legacy .xls is not supported — save it as .xlsx).');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > CATALOG_IMPORT_LIMITS.maxFileBytes) {
+      setErrorMessage(`The file is larger than ${MAX_UPLOAD_MB} MB. Split the catalogue into smaller files.`);
+      e.target.value = '';
+      return;
+    }
+
+    // The file is sent as-is; the server parses and validates it (CSV or XLSX).
+    setSelectedFile(file);
+    setFileName(file.name);
+    setCsvContent('');
   };
 
+  /** Builds the request for the selected file (multipart) or pasted CSV text (JSON). */
+  const buildImportRequest = (dryRun: boolean): RequestInit => {
+    if (selectedFile) {
+      const form = new FormData();
+      form.append('file', selectedFile);
+      form.append('dryRun', String(dryRun));
+      form.append('autoApprove', String(!dryRun && autoApproveCurriculum));
+      return { method: 'POST', body: form };
+    }
+    return {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ csvContent, dryRun, autoApprove: !dryRun && autoApproveCurriculum }),
+    };
+  };
+
+  const hasInput = Boolean(selectedFile) || csvContent.trim().length > 0;
+
   const handleRunDryRun = async () => {
-    if (!csvContent || csvContent.trim().length === 0) {
+    if (!hasInput) {
       setErrorMessage('Please upload a file or paste CSV content before running dry-run preview.');
       return;
     }
@@ -71,22 +104,16 @@ export default function AdminCatalogImportPage() {
     setCommitSuccess(null);
 
     try {
-      const res = await fetch('/api/admin/catalog/import', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          csvContent,
-          dryRun: true,
-        }),
-      });
+      const res = await fetch('/api/admin/catalog/import', buildImportRequest(true));
 
       const json = await res.json();
       if (!res.ok) {
-        throw new Error(json.error || json.message || 'Failed to generate dry-run preview.');
+        throw new Error(apiErrorMessage(json, 'Failed to generate dry-run preview.'));
       }
 
       const previewData: CatalogImportPreviewResult = json.data;
       setPreviewResult(previewData);
+      setConfirmCommit(false);
       if (previewData.invalidCount > 0) {
         setActiveTab('invalid');
       } else {
@@ -114,22 +141,20 @@ export default function AdminCatalogImportPage() {
     setErrorMessage(null);
 
     try {
-      const res = await fetch('/api/admin/catalog/import', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          csvContent,
-          dryRun: false,
-          autoApprove: autoApproveCurriculum,
-        }),
-      });
+      const res = await fetch('/api/admin/catalog/import', buildImportRequest(false));
 
       const json = await res.json();
       if (!res.ok) {
-        throw new Error(json.error || json.message || 'Failed to commit catalog import.');
+        // The server re-validates on commit; show its latest report if it rejected the data.
+        if (json?.error?.details?.validRows) setPreviewResult(json.error.details);
+        throw new Error(apiErrorMessage(json, 'Failed to commit catalog import.'));
       }
 
-      setCommitSuccess({ count: json.data?.importedCount || previewResult.validCount });
+      setCommitSuccess({
+        count: json.data?.importedCount ?? 0,
+        approved: json.data?.approvedCount ?? 0,
+        pending: json.data?.pendingReviewCount ?? 0,
+      });
       await refreshProducts();
     } catch (err: any) {
       setErrorMessage(err.message || 'Error occurred while committing catalog items.');
@@ -140,6 +165,7 @@ export default function AdminCatalogImportPage() {
 
   const handleReset = () => {
     setCsvContent('');
+    setSelectedFile(null);
     setFileName('');
     setPreviewResult(null);
     setCommitSuccess(null);
@@ -205,8 +231,10 @@ export default function AdminCatalogImportPage() {
                 Catalog Import Successfully Committed!
               </h2>
               <p className="text-xs text-emerald-800 leading-relaxed">
-                Successfully added <strong>{commitSuccess.count}</strong> approved textbooks into the central catalog master.
-                All inventory quantities remain isolated and untouched until inward goods receipt.
+                Added <strong>{commitSuccess.count}</strong> titles to the catalog master:{' '}
+                <strong>{commitSuccess.approved}</strong> approved for purchasing and{' '}
+                <strong>{commitSuccess.pending}</strong> pending curriculum review (hidden from the storefront until approved).
+                Inventory quantities were not changed.
               </p>
             </div>
           </div>
@@ -297,13 +325,16 @@ export default function AdminCatalogImportPage() {
                 <FileSpreadsheet className="w-6 h-6" />
               </div>
               <div className="space-y-1">
-                <p className="text-xs font-semibold text-slate-800">Choose CSV File to Ingest</p>
-                <p className="text-[11px] text-slate-500">Supports UTF-8 encoded .csv files</p>
+                <p className="text-xs font-semibold text-slate-800">Choose a CSV or Excel (.xlsx) File</p>
+                <p className="text-[11px] text-slate-500">
+                  UTF-8 .csv or .xlsx (first worksheet) · max {MAX_UPLOAD_MB} MB · up to{' '}
+                  {CATALOG_IMPORT_LIMITS.maxRows.toLocaleString('en-IN')} rows
+                </p>
               </div>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".csv,text/csv"
+                accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                 onChange={handleFileUpload}
                 className="hidden"
                 id="catalog-file-upload"
@@ -342,6 +373,12 @@ export default function AdminCatalogImportPage() {
                 onChange={(e) => {
                   setCsvContent(e.target.value);
                   setPreviewResult(null);
+                  if (selectedFile) {
+                    // Pasted text replaces the selected file.
+                    setSelectedFile(null);
+                    setFileName('');
+                    if (fileInputRef.current) fileInputRef.current.value = '';
+                  }
                 }}
                 rows={6}
                 placeholder="Title,ISBN,SKU,Category,Publisher,Author,Edition,Academic Year,Grade,Subject,MRP,Selling Price..."
@@ -360,7 +397,7 @@ export default function AdminCatalogImportPage() {
               size="sm"
               onClick={handleRunDryRun}
               isLoading={isLoadingPreview}
-              disabled={!csvContent.trim()}
+              disabled={!hasInput}
               leftIcon={<Eye className="w-4 h-4" />}
             >
               Generate Dry-Run Preview
@@ -437,6 +474,34 @@ export default function AdminCatalogImportPage() {
             </div>
           </div>
 
+          {/* File-level problems (block the whole import) and notices */}
+          {(previewResult.fileErrors?.length ?? 0) > 0 && (
+            <div className="p-3.5 rounded-lg border border-rose-200 bg-rose-50 text-xs text-rose-800 space-y-1" role="alert">
+              <p className="font-bold text-rose-950">The file structure must be fixed before any row can be imported:</p>
+              <ul className="list-disc list-inside space-y-0.5">
+                {previewResult.fileErrors!.map((msg, i) => (
+                  <li key={i}>{msg}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {(previewResult.fileWarnings?.length ?? 0) > 0 && (
+            <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-900 space-y-0.5">
+              {previewResult.fileWarnings!.map((msg, i) => (
+                <p key={i}>{msg}</p>
+              ))}
+            </div>
+          )}
+          {previewResult.duplicates && (
+            <p className="text-[11px] text-slate-600">
+              <span className="font-semibold text-slate-800">Duplicate detection:</span>{' '}
+              {previewResult.duplicates.skuInFile} SKU repeated in file · {previewResult.duplicates.skuInCatalog} SKU
+              already in catalog (blocked, never overwritten) · {previewResult.duplicates.isbnInFile} ISBN repeated in
+              file · {previewResult.duplicates.isbnInCatalog} ISBN already in catalog (warning)
+              {previewResult.sourceFormat ? ` · Source: ${previewResult.sourceFormat.toUpperCase()}` : ''}
+            </p>
+          )}
+
           {/* Tabs: Valid Rows vs Invalid Rows */}
           <div className="space-y-4">
             <div className="flex items-center gap-2 border-b border-slate-200">
@@ -463,6 +528,18 @@ export default function AdminCatalogImportPage() {
               >
                 <AlertCircle className="w-3.5 h-3.5" />
                 <span>Invalid Rows ({previewResult.invalidCount})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('warnings')}
+                className={`py-2 px-3 text-xs font-semibold border-b-2 transition-colors flex items-center gap-1.5 ${
+                  activeTab === 'warnings'
+                    ? 'border-amber-500 text-amber-800'
+                    : 'border-transparent text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>Warnings ({previewResult.warningCount})</span>
               </button>
             </div>
 
@@ -564,6 +641,30 @@ export default function AdminCatalogImportPage() {
                       </div>
                     ))}
                   </div>
+                )}
+              </div>
+            )}
+
+            {/* Warnings (non-blocking) */}
+            {activeTab === 'warnings' && (
+              <div className="space-y-2">
+                {previewResult.validRows.filter((r) => r.warnings.length > 0).length === 0 ? (
+                  <p className="text-xs text-slate-500 p-6 text-center">No warnings for the valid rows.</p>
+                ) : (
+                  previewResult.validRows
+                    .filter((r) => r.warnings.length > 0)
+                    .map((row) => (
+                      <div key={row.rowNumber} className="p-3 rounded-lg border border-amber-200 bg-amber-50/60 text-xs space-y-1">
+                        <p className="font-mono font-bold text-amber-950">
+                          Row #{row.rowNumber} (SKU: {row.sku}) <span className="font-sans font-medium text-slate-600">{row.title}</span>
+                        </p>
+                        <ul className="list-disc list-inside space-y-0.5 text-amber-900">
+                          {row.warnings.map((w, i) => (
+                            <li key={i}>{w}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))
                 )}
               </div>
             )}

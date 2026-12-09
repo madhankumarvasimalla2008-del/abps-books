@@ -509,8 +509,26 @@ export interface CatalogRowValidationError {
   raw: Record<string, string>;
 }
 
+export interface CatalogImportDuplicateSummary {
+  /** Rows rejected because the SKU repeats an earlier row in the same file. */
+  skuInFile: number;
+  /** Rows rejected because the SKU already exists in the catalogue (never overwritten). */
+  skuInCatalog: number;
+  /** Rows whose ISBN repeats an earlier row in the same file (warning). */
+  isbnInFile: number;
+  /** Rows whose ISBN is already used by an existing catalogue product (warning). */
+  isbnInCatalog: number;
+}
+
 export interface CatalogImportPreviewResult {
   dryRun: boolean;
+  /** Source format of the uploaded data. */
+  sourceFormat?: CatalogImportFormat;
+  /** File-level problems (missing/duplicate columns). Any entry blocks the import. */
+  fileErrors?: string[];
+  /** File-level notices (e.g. unrecognised columns that will be ignored). */
+  fileWarnings?: string[];
+  duplicates?: CatalogImportDuplicateSummary;
   totalRows: number;
   validCount: number;
   invalidCount: number;
@@ -548,3 +566,163 @@ export const catalogRowSchema = z.object({
   isAbpsApproved: z.string().trim().optional(),
   status: z.string().trim().optional(),
 });
+
+
+// ============================================================================
+// Upload Limits, Format Detection & Strict Field Parsing
+// ============================================================================
+
+export type CatalogImportFormat = 'csv' | 'xlsx';
+
+export const CATALOG_IMPORT_LIMITS = {
+  /** Maximum uploaded file / pasted CSV size. */
+  maxFileBytes: 5 * 1024 * 1024,
+  /** Maximum data rows per import. */
+  maxRows: 5000,
+  /** Maximum columns per row (XLSX). */
+  maxColumns: 100,
+  /** Maximum decompressed size of any single XLSX part (zip-bomb protection). */
+  maxXlsxEntryBytes: 50 * 1024 * 1024,
+} as const;
+
+/** Parsed tabular data, independent of the source format. */
+export interface ParsedCatalogSheet {
+  headers: string[];
+  rows: Array<Record<string, string>>;
+  /** Source row numbers (1-based) when known; otherwise row index + 2 is used. */
+  rowNumbers?: number[];
+  format?: CatalogImportFormat;
+}
+
+export const REQUIRED_CATALOG_COLUMNS: Array<{ key: string; label: string }> = [
+  { key: 'title', label: 'Title' },
+  { key: 'isbn', label: 'ISBN' },
+  { key: 'sku', label: 'SKU' },
+  { key: 'category', label: 'Category' },
+  { key: 'publisher', label: 'Publisher' },
+  { key: 'author', label: 'Author' },
+  { key: 'edition', label: 'Edition' },
+  { key: 'academicYear', label: 'Academic Year' },
+  { key: 'grade', label: 'Grade' },
+  { key: 'subject', label: 'Subject' },
+  { key: 'mrp', label: 'MRP' },
+  { key: 'sellingPrice', label: 'Selling Price' },
+];
+
+const KNOWN_CATALOG_COLUMNS = new Set([
+  ...REQUIRED_CATALOG_COLUMNS.map((c) => c.key),
+  'description', 'coverImageUrl', 'language', 'pages', 'weightGrams',
+  'bulkDiscountPercent', 'bulkThreshold', 'isFeatured', 'isAbpsApproved', 'status',
+]);
+
+/** Checks the header row: missing required columns and duplicated columns block the import. */
+export function validateCatalogHeaders(headers: string[]): { errors: string[]; warnings: string[] } {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  if (headers.length === 0) {
+    return { errors: ['The file has no header row. Row 1 must contain the column names.'], warnings };
+  }
+
+  const seen = new Map<string, string>();
+  const unknown: string[] = [];
+  for (const header of headers) {
+    const key = normalizeColumnKey(header);
+    if (seen.has(key)) {
+      errors.push(`Columns "${seen.get(key)}" and "${header}" both map to the same field. Remove the duplicate column.`);
+    } else {
+      seen.set(key, header);
+    }
+    if (!KNOWN_CATALOG_COLUMNS.has(key)) unknown.push(header);
+  }
+
+  const missing = REQUIRED_CATALOG_COLUMNS.filter((c) => !seen.has(c.key)).map((c) => c.label);
+  if (missing.length > 0) {
+    errors.push(`Missing required column(s): ${missing.join(', ')}.`);
+  }
+  if (unknown.length > 0) {
+    warnings.push(`Unrecognised column(s) will be ignored: ${unknown.join(', ')}.`);
+  }
+  return { errors, warnings };
+}
+
+/**
+ * Determines the upload format from the file name and its actual content (magic bytes).
+ * Content always wins over the extension; mismatches and unsupported formats are rejected.
+ */
+export function detectImportFormat(fileName: string, bytes: Uint8Array): CatalogImportFormat {
+  const name = fileName.toLowerCase();
+  const isZip = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+  const isOle = bytes.length >= 4 && bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0;
+
+  if (isOle) {
+    throw new Error(
+      'Legacy .xls and password-protected workbooks are not supported. Open the file in Excel and save it as an unprotected .xlsx workbook.'
+    );
+  }
+  if (name.endsWith('.xlsx')) {
+    if (!isZip) throw new Error('The file has an .xlsx extension but is not a valid Excel workbook.');
+    return 'xlsx';
+  }
+  if (name.endsWith('.csv') || name.endsWith('.txt') || !/\.[a-z0-9]+$/.test(name)) {
+    if (isZip) throw new Error('The file content is a compressed workbook, not CSV text. Rename it to .xlsx or export it as CSV.');
+    return 'csv';
+  }
+  throw new Error('Unsupported file type. Upload a .csv or .xlsx file.');
+}
+
+/** Decodes CSV bytes as strict UTF-8 (BOM allowed) and rejects binary content. */
+export function decodeCsvBytes(bytes: Uint8Array): string {
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error('The CSV file is not valid UTF-8 text. Save it as "CSV UTF-8" and try again.');
+  }
+  if (text.includes('\u0000')) {
+    throw new Error('The CSV file contains binary data. Upload a plain-text CSV or an .xlsx workbook.');
+  }
+  return text;
+}
+
+/** Spreadsheet error values (Excel / Google Sheets) that must never be imported as data. */
+export const SPREADSHEET_ERROR_VALUE = /^#(N\/A|REF!|VALUE!|DIV\/0!|NAME\?|NUM!|NULL!|SPILL!|CALC!|GETTING_DATA)$/i;
+
+/**
+ * Strict decimal parser for prices/percentages. Accepts an optional ₹ / Rs / INR prefix and
+ * thousands separators; rejects signs, letters, scientific notation and more than 2 decimals.
+ */
+export function parseStrictDecimal(raw: string): number | null {
+  const cleaned = raw.trim().replace(/^(₹|rs\.?|inr)\s*/i, '').replace(/,/g, '');
+  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Strict non-negative integer parser (no decimals, signs or trailing text). */
+export function parseStrictInteger(raw: string): number | null {
+  const cleaned = raw.trim().replace(/,/g, '');
+  if (!/^\d+$/.test(cleaned)) return null;
+  const n = Number(cleaned);
+  return Number.isSafeInteger(n) && n <= 2147483647 ? n : null;
+}
+
+/** Strict boolean parser: true/false/1/0/yes/no; empty means "not provided". */
+export function parseStrictBoolean(raw: string | undefined): boolean | null | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const v = raw.trim().toLowerCase();
+  if (['true', '1', 'yes', 'y'].includes(v)) return true;
+  if (['false', '0', 'no', 'n'].includes(v)) return false;
+  return null;
+}
+
+/** Safe cover image reference: http(s) URL or an application path such as /images/books/x.jpg. */
+export function isSafeCoverImageReference(value: string): boolean {
+  if (/[\s\\<>"']/.test(value)) return false;
+  if (value.startsWith('/')) return !value.startsWith('//');
+  try {
+    const url = new URL(value);
+    return (url.protocol === 'https:' || url.protocol === 'http:') && Boolean(url.hostname);
+  } catch {
+    return false;
+  }
+}

@@ -468,7 +468,7 @@ export const ProductForm: React.FC<ProductFormProps> = ({
               id="form-isbn"
               type="text"
               required
-              placeholder="978-81-7450-482-9"
+              placeholder="978-81-7450-482-1"
               value={isbn}
               onChange={(e) => {
                 setIsbn(e.target.value);
