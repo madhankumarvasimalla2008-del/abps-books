@@ -86,6 +86,7 @@ describe('ABPS Books — Phase 2B: Independent Order Inventory & Atomic Fulfillm
     const lockedRows: string[] = [];
 
     let failNextOrdersUpdate = false;
+    let insertSeq = 0; // unique ids even for inserts within the same millisecond
 
     const originalTransaction = (db as any).transaction;
 
@@ -136,7 +137,7 @@ describe('ABPS Books — Phase 2B: Independent Order Inventory & Atomic Fulfillm
                 throw new Error('Simulated database error during orders table update');
               }
               const { params } = (db as any).dialect.sqlToQuery(cond);
-              let updated: any[] = [];
+              const updated: any[] = [];
               if (table === orders) {
                 staging.orders = staging.orders.map((o: any) => {
                   if (o.id === params[0]) {
@@ -166,9 +167,13 @@ describe('ABPS Books — Phase 2B: Independent Order Inventory & Atomic Fulfillm
         insert: (table: any) => ({
           values: (values: any) => {
             const arr = Array.isArray(values) ? values : [values];
-            const inserted = arr.map((v: any, idx: number) => ({ id: `gen-${Date.now()}-${idx}`, ...v }));
+            const inserted = arr.map((v: any) => ({ id: `gen-${++insertSeq}`, ...v }));
             if (table === inventoryMovements) {
               staging.inventoryMovements.push(...inserted);
+            } else if (table === orders) {
+              staging.orders.push(...inserted);
+            } else if (table === orderItems) {
+              staging.orderItems.push(...inserted);
             } else if (table === orderStatusHistory) {
               staging.orderStatusHistory.push(...inserted);
             }
@@ -279,6 +284,7 @@ describe('ABPS Books — Phase 2B: Independent Order Inventory & Atomic Fulfillm
             userId: 'cust-1',
             branchId: BRANCH_KHARACH,
             status: 'Packed',
+            inventoryReserved: true, // holds its reservation at the branch
           },
           {
             id: 'ord-103',
@@ -286,6 +292,7 @@ describe('ABPS Books — Phase 2B: Independent Order Inventory & Atomic Fulfillm
             userId: 'cust-1',
             branchId: BRANCH_KHARACH,
             status: 'Confirmed',
+            inventoryReserved: true, // holds its reservation at the branch
           },
         ],
         orderItems: [
@@ -672,6 +679,7 @@ describe('ABPS Books — Phase 2B: Independent Order Inventory & Atomic Fulfillm
             userId: 'cust-1',
             branchId: BRANCH_KHARACH,
             status: 'Confirmed',
+            inventoryReserved: true, // holds its reservation at the branch
           },
         ],
         orderItems: [
@@ -718,8 +726,10 @@ describe('ABPS Books — Phase 2B: Independent Order Inventory & Atomic Fulfillm
       assert.ok(updated, 'Updated order must exist');
       assert.strictEqual(updated.branchId, BRANCH_KHARACH);
       const state = harness.getState();
-      // For Pending orders, stock availability is verified without reserving yet
-      assert.strictEqual(state.inventory[0].reservedQuantity, 5); // Unchanged 5
+      // Prompt 3 lifecycle: open (Pending) orders reserve stock as soon as a dispatch branch is assigned
+      assert.strictEqual(state.inventory[0].reservedQuantity, 9); // 5 existing + 4 for ord-pending
+      const order = state.orders.find((o: any) => o.id === 'ord-pending');
+      assert.strictEqual(order.inventoryReserved, true);
       assert.strictEqual(state.orderStatusHistory.length, 1);
       assert.match(state.orderStatusHistory[0].notes, /Assigned dispatch branch/);
     });
@@ -993,6 +1003,225 @@ describe('ABPS Books — Phase 2B: Independent Order Inventory & Atomic Fulfillm
       const order = await ordersService.getOrderById('ord-inst-1', branchAdminKharachCtx);
       assert.strictEqual(order.id, 'ord-inst-1');
       assert.strictEqual(order.branchId, BRANCH_KHARACH);
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // 6. Prompt 3 — Reservation lifecycle: reserve on order (Pending) -> deduct on Shipped -> release on Cancelled
+  // --------------------------------------------------------------------------
+  describe('Prompt 3: reservation lifecycle & overselling prevention', () => {
+    let harness: ReturnType<typeof createTransactionalTestHarness>;
+
+    const PROD_SCI = 'prod-science-10';
+    const address = {
+      recipientName: 'Priya',
+      recipientPhone: '9876543210',
+      addressLine1: 'Campus Office',
+      city: 'Kharach',
+      state: 'Gujarat',
+      pincode: '394120',
+    };
+    const orderInput = (orderNumber: string, branchId: string | null, items: Array<[string, number]>) => ({
+      orderNumber,
+      userId: 'cust-1',
+      branchId,
+      subtotalAmount: 100,
+      discountAmount: 0,
+      shippingFee: 0,
+      taxAmount: 0,
+      totalAmount: 100,
+      shippingAddress: address,
+      items: items.map(([productId, quantity]) => ({
+        productId,
+        quantity,
+        unitMrp: 10,
+        unitPrice: 10,
+        discountPercent: 0,
+        totalPrice: 10 * quantity,
+        titleSnapshot: productId === PROD_MATH ? 'Maths 10' : 'Science 10',
+      })),
+    });
+    const stock = (productId: string, branchId = BRANCH_KHARACH) =>
+      harness.getState().inventory.find((i: any) => i.productId === productId && i.branchId === branchId);
+    const findOrder = (orderNumber: string) => harness.getState().orders.find((o: any) => o.orderNumber === orderNumber);
+
+    beforeEach(() => {
+      harness = createTransactionalTestHarness({
+        orders: [
+          // Legacy Pending branch order created before reservations existed at order time.
+          { id: 'ord-legacy', orderNumber: 'ORD-LEGACY', userId: 'cust-1', branchId: BRANCH_KHARACH, status: 'Pending', inventoryReserved: false },
+        ],
+        orderItems: [{ id: 'item-legacy', orderId: 'ord-legacy', productId: PROD_MATH, quantity: 2, titleSnapshot: 'Maths 10' }],
+        branches: [{ id: BRANCH_KHARACH, name: 'Kharach', code: 'ABPS-KRC' }],
+        inventory: [
+          { id: 'inv-math', branchId: BRANCH_KHARACH, productId: PROD_MATH, quantityOnHand: 10, reservedQuantity: 0 },
+          { id: 'inv-sci', branchId: BRANCH_KHARACH, productId: PROD_SCI, quantityOnHand: 3, reservedQuantity: 0 },
+        ],
+      });
+    });
+
+    afterEach(() => {
+      harness.restore();
+    });
+
+    it('a branch order reserves its stock in the same transaction as the order insert', async () => {
+      const created = await ordersRepository.createOrderTx(orderInput('ORD-A', BRANCH_KHARACH, [[PROD_MATH, 4]]) as any);
+      assert.equal(created.inventoryReserved, true);
+      assert.equal(stock(PROD_MATH).reservedQuantity, 4);
+      assert.equal(stock(PROD_MATH).quantityOnHand, 10, 'reservation never touches physical stock');
+      assert.equal(harness.getState().inventoryMovements.length, 0);
+    });
+
+    it('two orders competing for the last units: the second is rejected, never oversold', async () => {
+      await ordersRepository.createOrderTx(orderInput('ORD-A', BRANCH_KHARACH, [[PROD_SCI, 2]]) as any);
+      await assert.rejects(
+        ordersRepository.createOrderTx(orderInput('ORD-B', BRANCH_KHARACH, [[PROD_SCI, 2]]) as any),
+        (err: any) => err instanceof BusinessRuleError && /Insufficient available stock for "Science 10"/.test(err.message)
+      );
+      assert.equal(stock(PROD_SCI).reservedQuantity, 2);
+      assert.equal(findOrder('ORD-B'), undefined, 'rejected order must not exist');
+    });
+
+    it('partial reservation failure rolls back the order and every reservation', async () => {
+      await assert.rejects(
+        ordersRepository.createOrderTx(orderInput('ORD-P', BRANCH_KHARACH, [[PROD_MATH, 5], [PROD_SCI, 4]]) as any),
+        BusinessRuleError
+      );
+      assert.equal(findOrder('ORD-P'), undefined);
+      assert.equal(stock(PROD_MATH).reservedQuantity, 0, 'the successful line must be rolled back too');
+      assert.equal(stock(PROD_SCI).reservedQuantity, 0);
+      assert.equal(harness.getState().orderItems.length, 1, 'no order items left behind');
+    });
+
+    it('an order for a product with no inventory row at the branch is rejected', async () => {
+      await assert.rejects(
+        ordersRepository.createOrderTx(orderInput('ORD-X', BRANCH_KHARACH, [['prod-unstocked', 1]]) as any),
+        BusinessRuleError
+      );
+    });
+
+    it('independent orders (no branch) reserve nothing until a branch is assigned', async () => {
+      const created = await ordersRepository.createOrderTx(orderInput('ORD-I', null, [[PROD_MATH, 3]]) as any);
+      assert.equal(created.inventoryReserved, false);
+      assert.equal(stock(PROD_MATH).reservedQuantity, 0);
+    });
+
+    it('confirming an already-reserved order does not reserve twice', async () => {
+      const created = await ordersRepository.createOrderTx(orderInput('ORD-C', BRANCH_KHARACH, [[PROD_MATH, 4]]) as any);
+      await ordersRepository.updateStatus(created.id, 'Confirmed', 'Pending', adminCtx.userId, undefined, undefined, adminCtx);
+      await ordersRepository.updateStatus(created.id, 'Processing', 'Confirmed', adminCtx.userId, undefined, undefined, adminCtx);
+      assert.equal(stock(PROD_MATH).reservedQuantity, 4);
+    });
+
+    it('cancellation releases the reservation exactly once (repeated cancel is a no-op)', async () => {
+      const created = await ordersRepository.createOrderTx(orderInput('ORD-X1', BRANCH_KHARACH, [[PROD_MATH, 4]]) as any);
+      await ordersRepository.createOrderTx(orderInput('ORD-X2', BRANCH_KHARACH, [[PROD_MATH, 3]]) as any);
+      assert.equal(stock(PROD_MATH).reservedQuantity, 7);
+
+      await ordersRepository.updateStatus(created.id, 'Cancelled', 'Pending', adminCtx.userId, undefined, undefined, adminCtx);
+      await ordersRepository.updateStatus(created.id, 'Cancelled', 'Cancelled', adminCtx.userId, undefined, undefined, adminCtx);
+      assert.equal(stock(PROD_MATH).reservedQuantity, 3, "only this order's 4 units are released; the other order keeps its 3");
+      assert.equal(findOrder('ORD-X1').inventoryReserved, false);
+    });
+
+    it('dispatch deducts physical stock once, consumes the reservation, and logs one movement', async () => {
+      const created = await ordersRepository.createOrderTx(orderInput('ORD-S', BRANCH_KHARACH, [[PROD_MATH, 4]]) as any);
+      await ordersRepository.updateStatus(created.id, 'Confirmed', 'Pending', adminCtx.userId, undefined, undefined, adminCtx);
+      await ordersRepository.updateStatus(created.id, 'Shipped', 'Confirmed', adminCtx.userId, undefined, undefined, adminCtx);
+      await ordersRepository.updateStatus(created.id, 'Shipped', 'Shipped', adminCtx.userId, undefined, undefined, adminCtx);
+
+      assert.equal(stock(PROD_MATH).quantityOnHand, 6);
+      assert.equal(stock(PROD_MATH).reservedQuantity, 0);
+      assert.equal(harness.getState().inventoryMovements.length, 1, 'duplicate dispatch must not add a second movement');
+      assert.equal(harness.getState().inventoryMovements[0].quantity, -4);
+      assert.equal(findOrder('ORD-S').inventoryReserved, false);
+    });
+
+    it('cancelling after dispatch neither releases nor restocks (existing policy)', async () => {
+      const created = await ordersRepository.createOrderTx(orderInput('ORD-SC', BRANCH_KHARACH, [[PROD_MATH, 4]]) as any);
+      await ordersRepository.createOrderTx(orderInput('ORD-OTHER', BRANCH_KHARACH, [[PROD_MATH, 3]]) as any);
+      await ordersRepository.updateStatus(created.id, 'Confirmed', 'Pending', adminCtx.userId, undefined, undefined, adminCtx);
+      await ordersRepository.updateStatus(created.id, 'Shipped', 'Confirmed', adminCtx.userId, undefined, undefined, adminCtx);
+      await ordersRepository.updateStatus(created.id, 'Cancelled', 'Shipped', adminCtx.userId, undefined, undefined, adminCtx);
+
+      assert.equal(stock(PROD_MATH).quantityOnHand, 6);
+      assert.equal(stock(PROD_MATH).reservedQuantity, 3, "the other order's reservation is untouched");
+      assert.equal(harness.getState().inventoryMovements.length, 1);
+    });
+
+    it('legacy Pending order without a reservation reserves on confirmation and does not release on cancel', async () => {
+      await ordersRepository.updateStatus('ord-legacy', 'Cancelled', 'Pending', adminCtx.userId, undefined, undefined, adminCtx);
+      assert.equal(stock(PROD_MATH).reservedQuantity, 0, 'nothing to release, nothing released');
+    });
+
+    it('legacy Pending order reserves when it is confirmed', async () => {
+      await ordersRepository.updateStatus('ord-legacy', 'Confirmed', 'Pending', adminCtx.userId, undefined, undefined, adminCtx);
+      assert.equal(stock(PROD_MATH).reservedQuantity, 2);
+      assert.equal(findOrder('ORD-LEGACY').inventoryReserved, true);
+    });
+
+    it('stock adjustment cannot reduce on-hand below reserved units', async () => {
+      await ordersRepository.createOrderTx(orderInput('ORD-R', BRANCH_KHARACH, [[PROD_MATH, 8]]) as any);
+      await assert.rejects(
+        inventoryService.adjustStock(
+          { branchId: BRANCH_KHARACH, productId: PROD_MATH, quantityDelta: -3, movementType: 'Damaged/Scrap', referenceType: 'MANUAL' } as any,
+          adminCtx
+        ),
+        (err: any) => err instanceof BusinessRuleError && /reserved for open orders/.test(err.message)
+      );
+      assert.equal(stock(PROD_MATH).quantityOnHand, 10);
+
+      // Reducing within the unreserved portion is still allowed.
+      await inventoryService.adjustStock(
+        { branchId: BRANCH_KHARACH, productId: PROD_MATH, quantityDelta: -2, movementType: 'Damaged/Scrap', referenceType: 'MANUAL' } as any,
+        adminCtx
+      );
+      assert.equal(stock(PROD_MATH).quantityOnHand, 8);
+    });
+
+    it('stock adjustment cannot make on-hand negative', async () => {
+      await assert.rejects(
+        inventoryService.adjustStock(
+          { branchId: BRANCH_KHARACH, productId: PROD_SCI, quantityDelta: -4, movementType: 'Damaged/Scrap', referenceType: 'MANUAL' } as any,
+          adminCtx
+        ),
+        BusinessRuleError
+      );
+      assert.equal(stock(PROD_SCI).quantityOnHand, 3);
+    });
+
+    it('dispatching an order without a reservation cannot consume units reserved by other orders', async () => {
+      // 10 on hand; another order reserves 9, leaving 1 unreserved. Legacy order needs 2.
+      await ordersRepository.createOrderTx(orderInput('ORD-BIG', BRANCH_KHARACH, [[PROD_MATH, 9]]) as any);
+      const state = harness.getState();
+      state.orders.find((o: any) => o.id === 'ord-legacy').status = 'Packed'; // legacy Packed order, flag false
+
+      await assert.rejects(
+        ordersRepository.updateStatus('ord-legacy', 'Shipped', 'Packed', adminCtx.userId, undefined, undefined, adminCtx),
+        (err: any) => err instanceof BusinessRuleError && /insufficient unreserved stock/.test(err.message)
+      );
+      assert.equal(stock(PROD_MATH).quantityOnHand, 10);
+      assert.equal(stock(PROD_MATH).reservedQuantity, 9);
+    });
+
+    it('rejects orders for an inactive branch before touching stock', async () => {
+      const origBranch = branchesRepository.findById;
+      branchesRepository.findById = (async (id: string) => ({ id, name: 'Closed Campus', status: 'inactive' })) as any;
+      try {
+        await assert.rejects(
+          ordersService.createOrder({
+            userId: 'cust-1',
+            branchId: BRANCH_KHARACH,
+            paymentMethod: 'UPI',
+            shippingAddress: address,
+            items: [{ productId: PROD_MATH, quantity: 1 }],
+          } as any),
+          (err: any) => err instanceof BusinessRuleError && /not accepting orders/.test(err.message)
+        );
+      } finally {
+        branchesRepository.findById = origBranch;
+      }
+      assert.equal(stock(PROD_MATH).reservedQuantity, 0);
     });
   });
 });

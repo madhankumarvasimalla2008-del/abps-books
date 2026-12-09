@@ -1,27 +1,20 @@
 import { inventoryRepository } from '../repositories/inventory.repository';
 import { AdjustInventoryInput, InventoryFilterInput, MovementFilterInput } from '../validation/inventory';
-import { BusinessRuleError, ForbiddenError, NotFoundError } from '../errors';
+import { BusinessRuleError } from '../errors';
 import { AuthContext } from '../auth/types';
+import { assertBranchAccess, resolveBranchScope } from '../auth/guard';
 
 export class InventoryService {
   async listInventory(filters: InventoryFilterInput, ctx?: AuthContext) {
-    if (ctx && (ctx.role === 'branch_admin' || ctx.role === 'warehouse')) {
-      if (ctx.branchId) {
-        filters.branchId = ctx.branchId;
-      } else {
-        filters.branchId = '00000000-0000-0000-0000-000000000000';
-      }
+    if (ctx) {
+      filters.branchId = resolveBranchScope(ctx, filters.branchId) ?? filters.branchId;
     }
     return await inventoryRepository.findMany(filters);
   }
 
   async listMovements(filters: MovementFilterInput, ctx?: AuthContext) {
-    if (ctx && (ctx.role === 'branch_admin' || ctx.role === 'warehouse')) {
-      if (ctx.branchId) {
-        filters.branchId = ctx.branchId;
-      } else {
-        filters.branchId = '00000000-0000-0000-0000-000000000000';
-      }
+    if (ctx) {
+      filters.branchId = resolveBranchScope(ctx, filters.branchId) ?? filters.branchId;
     }
     return await inventoryRepository.findMovements(filters);
   }
@@ -32,10 +25,8 @@ export class InventoryService {
   }
 
   async adjustStock(input: AdjustInventoryInput, ctx?: AuthContext) {
-    if (ctx && (ctx.role === 'branch_admin' || ctx.role === 'warehouse')) {
-      if (!ctx.branchId || input.branchId !== ctx.branchId) {
-        throw new ForbiddenError('You do not have permission to adjust inventory for another branch');
-      }
+    if (ctx) {
+      assertBranchAccess(ctx, input.branchId, 'You do not have permission to adjust inventory for another branch');
     }
 
     try {

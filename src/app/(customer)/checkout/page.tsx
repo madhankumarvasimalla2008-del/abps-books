@@ -13,7 +13,7 @@ import { CheckoutContactForm, ContactData, ContactErrors } from '@/components/cu
 import { CheckoutAddressForm, AddressData, AddressErrors } from '@/components/customer/checkout/CheckoutAddressForm';
 import { CheckoutOrderReview } from '@/components/customer/checkout/CheckoutOrderReview';
 import { CheckoutPaymentMethod } from '@/components/customer/checkout/CheckoutPaymentMethod';
-import { CheckoutSummary } from '@/components/customer/checkout/CheckoutSummary';
+import { CheckoutSummary, CheckoutQuote } from '@/components/customer/checkout/CheckoutSummary';
 import { CheckoutValidation } from '@/components/customer/checkout/CheckoutValidation';
 import { CheckoutEmptyState } from '@/components/customer/checkout/CheckoutEmptyState';
 import { PaymentProcessingModal } from '@/components/customer/checkout/PaymentProcessingModal';
@@ -94,6 +94,40 @@ export default function CheckoutPage() {
   const hasDemoProducts = cart.items.some(
     (item) => !isValidUuid(item.product.id)
   );
+
+  // Server-calculated order summary (same pricing the order will be stored with)
+  const quoteKey = cart.items.map((i) => `${i.product.id}:${i.quantity}`).join(',');
+  const canQuote = Boolean(user) && !hasDemoProducts && quoteKey !== '';
+  const [quoteResult, setQuoteResult] = useState<{ key: string; data?: CheckoutQuote; error?: string } | null>(null);
+  const currentQuote = canQuote && quoteResult?.key === quoteKey ? quoteResult : null;
+  const quote = currentQuote?.data ?? null;
+  const quoteError = currentQuote?.error ?? null;
+  const isQuoteLoading = canQuote && !currentQuote;
+
+  useEffect(() => {
+    if (!canQuote) return;
+    const controller = new AbortController();
+    fetch('/api/orders/quote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        items: quoteKey.split(',').map((entry) => {
+          const [productId, quantity] = entry.split(':');
+          return { productId, quantity: Number(quantity) };
+        }),
+      }),
+    })
+      .then(async (res) => {
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json?.error?.message || 'Could not confirm prices. Please try again.');
+        setQuoteResult({ key: quoteKey, data: json.data });
+      })
+      .catch((err: Error) => {
+        if (err.name !== 'AbortError') setQuoteResult({ key: quoteKey, error: err.message });
+      });
+    return () => controller.abort();
+  }, [quoteKey, canQuote]);
 
   // Sync contact details with auth user on load
   useEffect(() => {
@@ -493,6 +527,9 @@ export default function CheckoutPage() {
         <div className="md:col-span-4">
           <CheckoutSummary
             cart={cart}
+            quote={quote}
+            isQuoteLoading={isQuoteLoading}
+            quoteError={quoteError}
             isSubmitting={isSubmitting}
             hasErrors={hasInvalidItems || hasDemoProducts}
             onSubmit={handlePlaceOrder}

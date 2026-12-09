@@ -1,6 +1,7 @@
 'use client';
 
-import React, { use, Suspense } from 'react';
+import React, { use, Suspense, useEffect, useState } from 'react';
+import { Product } from '@/types';
 import { useProducts } from '@/context/ProductContext';
 import { Breadcrumbs } from '@/components/ui/Breadcrumbs';
 import { ProductGallery } from '@/components/customer/product/ProductGallery';
@@ -19,11 +20,64 @@ interface BookDetailPageProps {
 function BookDetailContent({ paramsPromise }: { paramsPromise: Promise<{ id: string }> }) {
   const resolvedParams = use(paramsPromise);
   const productId = resolvedParams.id;
-  const { getProduct, products } = useProducts();
+  const { getProduct, products, fetchProduct, isInitialized } = useProducts();
+  const listed = getProduct(productId);
 
-  const product = getProduct(productId);
+  // Direct links may point at a product outside the loaded list page; load it from the API,
+  // which applies the same customer visibility rules (hidden products return 404).
+  const [fetched, setFetched] = useState<{
+    id: string;
+    product: Product | null;
+    error: string | null;
+    notFound: boolean;
+  } | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
+  const needsFetch = isInitialized && !listed;
+
+  useEffect(() => {
+    if (!needsFetch) return;
+    let cancelled = false;
+    fetchProduct(productId).then((res) => {
+      if (cancelled) return;
+      setFetched(
+        res.ok
+          ? { id: productId, product: res.data, error: null, notFound: false }
+          : { id: productId, product: null, error: res.error, notFound: res.status === 404 }
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [needsFetch, productId, fetchProduct, retryKey]);
+
+  const current = fetched?.id === productId ? fetched : null;
+  const product = listed ?? current?.product ?? undefined;
 
   if (!product) {
+    if (!isInitialized || (needsFetch && !current)) {
+      return <ProductSkeleton />;
+    }
+    if (current && current.error && !current.notFound) {
+      return (
+        <div className="space-y-4">
+          <aside className="store-demo-notice" role="alert">
+            <p>
+              <strong>This book could not be loaded.</strong> {current.error}{' '}
+              <button
+                type="button"
+                className="underline font-semibold"
+                onClick={() => {
+                  setFetched(null);
+                  setRetryKey((k) => k + 1);
+                }}
+              >
+                Retry
+              </button>
+            </p>
+          </aside>
+        </div>
+      );
+    }
     return <ProductNotFound productId={productId} />;
   }
 

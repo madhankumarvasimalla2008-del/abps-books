@@ -1,8 +1,10 @@
 'use client';
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { usePathname } from 'next/navigation';
 import { Category, GradeLevel } from '@/types';
 import { MOCK_CATEGORIES } from '@/data/mockData';
+import { canUseDemoFixtures, requestCatalogApi, resolveCatalogLoad, toList } from '@/lib/catalog-client';
 
 export interface CreateCategoryInput {
   name: string;
@@ -30,19 +32,21 @@ interface CategoryContextType {
   categories: Category[];
   getCategory: (id: string) => Category | undefined;
   getCategoryBySlug: (slug: string) => Category | undefined;
-  addCategory: (input: CreateCategoryInput) => CategoryOperationResult;
-  updateCategory: (id: string, updates: UpdateCategoryInput) => CategoryOperationResult;
-  deleteCategory: (id: string, isReferenced?: boolean) => CategoryOperationResult;
+  addCategory: (input: CreateCategoryInput) => Promise<CategoryOperationResult>;
+  updateCategory: (id: string, updates: UpdateCategoryInput) => Promise<CategoryOperationResult>;
+  deleteCategory: (id: string, isReferenced?: boolean) => Promise<CategoryOperationResult>;
   isInitialized: boolean;
   isLoading: boolean;
   error: string | null;
+  /** True only when development fixtures are being shown instead of live data. */
+  isDemoData: boolean;
   refreshCategories: () => Promise<void>;
   resetToDefaults: () => void;
 }
 
 const CategoryContext = createContext<CategoryContextType | undefined>(undefined);
 
-function mapApiCategoryToFrontend(item: any): Category {
+export function mapApiCategoryToFrontend(item: any): Category {
   return {
     id: item.id,
     name: item.name,
@@ -54,45 +58,40 @@ function mapApiCategoryToFrontend(item: any): Category {
   };
 }
 
+const DEMO_READ_ONLY_ERROR =
+  'The demo catalogue is read-only. Connect the database to create or edit categories.';
+
 export function CategoryProvider({ children }: { children: React.ReactNode }) {
-  const [categories, setCategories] = useState<Category[]>(MOCK_CATEGORIES);
+  // Admin screens request the staff view (includes inactive categories).
+  const pathname = usePathname();
+  const scopeQuery = pathname?.startsWith('/admin') ? '&scope=admin' : '';
+
+  const [categories, setCategories] = useState<Category[]>([]);
   const [isInitialized, setIsInitialized] = useState(false);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [isDemoData, setIsDemoData] = useState(false);
 
   const fetchCategories = useCallback(async () => {
     setIsLoading(true);
     setError(null);
-    try {
-      const response = await fetch('/api/categories?pageSize=100');
-      if (!response.ok) {
-        throw new Error(`Failed to fetch categories: ${response.statusText}`);
-      }
-      const json = await response.json();
-      const rawList = json?.data || (Array.isArray(json) ? json : []);
-      if (Array.isArray(rawList) && rawList.length > 0) {
-        const mapped = rawList.map(mapApiCategoryToFrontend);
-        setCategories(mapped);
-      } else {
-        // Fallback in development if DB table is unpopulated
-        if (process.env.NODE_ENV !== 'production') {
-          setCategories(MOCK_CATEGORIES);
-        } else {
-          setCategories([]);
-        }
-      }
-    } catch (err: any) {
-      console.warn('Category fetch fallback triggered:', err.message);
-      setError(err.message || 'Error loading categories');
-      // In development, keep mock data available without crashing UI
-      if (process.env.NODE_ENV !== 'production') {
-        setCategories(MOCK_CATEGORIES);
-      }
-    } finally {
-      setIsLoading(false);
-      setIsInitialized(true);
+    const res = await requestCatalogApi(`/api/categories?pageSize=100${scopeQuery}`, {
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      console.warn('Category request failed:', res.error);
     }
-  }, []);
+    const state = resolveCatalogLoad<Category>(
+      res.ok ? { ok: true, items: toList(res.data).map(mapApiCategoryToFrontend) } : res,
+      MOCK_CATEGORIES,
+      canUseDemoFixtures()
+    );
+    setCategories(state.items);
+    setError(state.error);
+    setIsDemoData(state.isDemoData);
+    setIsLoading(false);
+    setIsInitialized(true);
+  }, [scopeQuery]);
 
   useEffect(() => {
     fetchCategories();
@@ -122,7 +121,7 @@ export function CategoryProvider({ children }: { children: React.ReactNode }) {
   };
 
   const addCategory = useCallback(
-    (input: CreateCategoryInput): CategoryOperationResult => {
+    async (input: CreateCategoryInput): Promise<CategoryOperationResult> => {
       const trimmedName = input.name.trim();
       if (!trimmedName) {
         return { success: false, error: 'Category name is required.' };
@@ -150,21 +149,8 @@ export function CategoryProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
-      const newCategory: Category = {
-        id: `c${Date.now()}`,
-        name: trimmedName,
-        slug,
-        description: input.description.trim(),
-        bookCount: 0,
-        gradeLevels: input.gradeLevels || [],
-        iconName: input.iconName?.trim() || undefined,
-      };
-
-      // Optimistically update local state
-      setCategories((prev) => [...prev, newCategory]);
-
-      // Fire backend mutation asynchronously
-      fetch('/api/categories', {
+      if (isDemoData) return { success: false, error: DEMO_READ_ONLY_ERROR };
+      const res = await requestCatalogApi('/api/categories', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -174,32 +160,17 @@ export function CategoryProvider({ children }: { children: React.ReactNode }) {
           gradeLevels: input.gradeLevels || [],
           isActive: true,
         }),
-      })
-        .then((res) => {
-          if (res.ok) {
-            return res.json().then((data) => {
-              if (data?.data?.id) {
-                // Update temporary ID with authoritative DB ID
-                setCategories((prev) =>
-                  prev.map((c) =>
-                    c.id === newCategory.id ? mapApiCategoryToFrontend(data.data) : c
-                  )
-                );
-              }
-            });
-          }
-        })
-        .catch((err) => {
-          console.warn('Backend category creation sync notice:', err);
-        });
-
-      return { success: true, category: newCategory };
+      });
+      if (!res.ok) return { success: false, error: res.error };
+      const saved = mapApiCategoryToFrontend(res.data);
+      setCategories((prev) => [...prev, saved]);
+      return { success: true, category: saved };
     },
-    [categories]
+    [categories, isDemoData]
   );
 
   const updateCategory = useCallback(
-    (id: string, updates: UpdateCategoryInput): CategoryOperationResult => {
+    async (id: string, updates: UpdateCategoryInput): Promise<CategoryOperationResult> => {
       const existing = categories.find((c) => c.id === id);
       if (!existing) {
         return { success: false, error: 'Category not found.' };
@@ -235,29 +206,8 @@ export function CategoryProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
-      let updatedCat: Category | undefined;
-
-      setCategories((prev) =>
-        prev.map((item) => {
-          if (item.id === id) {
-            updatedCat = {
-              ...item,
-              name: trimmedName,
-              slug,
-              description:
-                updates.description !== undefined ? updates.description.trim() : item.description,
-              gradeLevels: updates.gradeLevels !== undefined ? updates.gradeLevels : item.gradeLevels,
-              iconName:
-                updates.iconName !== undefined ? updates.iconName.trim() || undefined : item.iconName,
-            };
-            return updatedCat;
-          }
-          return item;
-        })
-      );
-
-      // Fire backend mutation asynchronously
-      fetch(`/api/categories/${encodeURIComponent(id)}`, {
+      if (isDemoData) return { success: false, error: DEMO_READ_ONLY_ERROR };
+      const res = await requestCatalogApi(`/api/categories/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -266,17 +216,17 @@ export function CategoryProvider({ children }: { children: React.ReactNode }) {
           description: updates.description !== undefined ? updates.description.trim() : undefined,
           gradeLevels: updates.gradeLevels,
         }),
-      }).catch((err) => {
-        console.warn('Backend category update sync notice:', err);
       });
-
-      return { success: true, category: updatedCat };
+      if (!res.ok) return { success: false, error: res.error };
+      const saved = { ...mapApiCategoryToFrontend(res.data), bookCount: existing.bookCount };
+      setCategories((prev) => prev.map((item) => (item.id === id ? saved : item)));
+      return { success: true, category: saved };
     },
-    [categories]
+    [categories, isDemoData]
   );
 
   const deleteCategory = useCallback(
-    (id: string, isReferenced?: boolean): CategoryOperationResult => {
+    async (id: string, isReferenced?: boolean): Promise<CategoryOperationResult> => {
       if (isReferenced) {
         return {
           success: false,
@@ -289,18 +239,15 @@ export function CategoryProvider({ children }: { children: React.ReactNode }) {
         return { success: false, error: 'Category not found.' };
       }
 
-      setCategories((prev) => prev.filter((c) => c.id !== id));
-
-      // Fire backend delete
-      fetch(`/api/categories/${encodeURIComponent(id)}`, {
+      if (isDemoData) return { success: false, error: DEMO_READ_ONLY_ERROR };
+      const res = await requestCatalogApi(`/api/categories/${encodeURIComponent(id)}`, {
         method: 'DELETE',
-      }).catch((err) => {
-        console.warn('Backend category delete sync notice:', err);
       });
-
+      if (!res.ok) return { success: false, error: res.error };
+      setCategories((prev) => prev.filter((c) => c.id !== id));
       return { success: true };
     },
-    [categories]
+    [categories, isDemoData]
   );
 
   const resetToDefaults = useCallback(() => {
@@ -319,6 +266,7 @@ export function CategoryProvider({ children }: { children: React.ReactNode }) {
         isInitialized,
         isLoading,
         error,
+        isDemoData,
         refreshCategories: fetchCategories,
         resetToDefaults,
       }}

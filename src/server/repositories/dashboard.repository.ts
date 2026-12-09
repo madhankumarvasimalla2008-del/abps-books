@@ -1,3 +1,4 @@
+import { hasGlobalAccess, resolveBranchScope } from '../auth/guard';
 import { and, asc, desc, eq, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { db } from '@/db';
 import {
@@ -31,12 +32,11 @@ export class DashboardRepository {
     const orderConditions = [isNull(orders.deletedAt)];
     const inventoryConditions: any[] = [];
 
-    const isBranchScopedStaff =
-      (ctx.role === 'branch_admin' || ctx.role === 'warehouse') && Boolean(ctx.branchId);
-
-    if (isBranchScopedStaff && ctx.branchId) {
-      orderConditions.push(eq(orders.branchId, ctx.branchId));
-      inventoryConditions.push(eq(inventory.branchId, ctx.branchId));
+    // Throws for branch-scoped staff without a branch assignment (never falls back to global).
+    const branchScope = resolveBranchScope(ctx);
+    if (branchScope) {
+      orderConditions.push(eq(orders.branchId, branchScope));
+      inventoryConditions.push(eq(inventory.branchId, branchScope));
     }
 
     const orderWhere = and(...orderConditions);
@@ -283,6 +283,10 @@ export class DashboardRepository {
     const notifConditions = [];
     if (ctx.role === 'customer') {
       notifConditions.push(eq(notifications.userId, ctx.userId));
+    } else if (!hasGlobalAccess(ctx)) {
+      // Branch staff see their own notifications and system-wide notices only, not other users'
+      // order/inventory notifications from other branches.
+      notifConditions.push(or(eq(notifications.userId, ctx.userId), eq(notifications.type, 'system')));
     } else {
       notifConditions.push(
         or(

@@ -15,6 +15,7 @@ import { OrderFilterInput } from '../validation/orders';
 import { inventoryRepository } from './inventory.repository';
 import { BusinessRuleError, ForbiddenError, NotFoundError } from '../errors';
 import { AuthContext } from '../auth/types';
+import { assertBranchAccess } from '../auth/guard';
 
 export type OrderStatus =
   | 'Pending'
@@ -36,6 +37,9 @@ export const ALLOWED_STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   Delivered: [],
   Cancelled: [],
 };
+
+/** Open statuses in which an order holds a stock reservation at its branch. */
+const OPEN_RESERVING_STATUSES: OrderStatus[] = ['Pending', 'Confirmed', 'Processing', 'Packed'];
 
 export interface CreateOrderTxInput {
   orderNumber: string;
@@ -252,6 +256,18 @@ export class OrdersRepository {
 
   async createOrderTx(input: CreateOrderTxInput) {
     return await db.transaction(async (tx) => {
+      // Branch orders reserve stock in the same transaction as the order insert: a shortfall on any
+      // item throws, rolling back the order and every reservation made so far.
+      // Independent orders (no branch yet) reserve when a dispatch branch is assigned.
+      const reserveNow = Boolean(input.branchId);
+      if (input.branchId) {
+        await inventoryRepository.reserveStockWithTx(
+          tx,
+          input.branchId,
+          input.items.map((i) => ({ productId: i.productId, quantity: i.quantity, label: i.titleSnapshot }))
+        );
+      }
+
       const [order] = await tx
         .insert(orders)
         .values({
@@ -272,6 +288,7 @@ export class OrdersRepository {
           currency: input.currency || 'INR',
           customerNotes: input.customerNotes,
           internalNotes: input.internalNotes,
+          inventoryReserved: reserveNow,
         })
         .returning();
 
@@ -348,12 +365,8 @@ export class OrdersRepository {
         if (ctx.role === 'customer') {
           throw new ForbiddenError('Customers cannot update order status');
         }
-        if (
-          (ctx.role === 'branch_admin' || ctx.role === 'warehouse') &&
-          (!ctx.branchId || order.branchId !== ctx.branchId)
-        ) {
-          throw new ForbiddenError('You do not have permission to update orders for this branch');
-        }
+        // Re-checked under the row lock (branch may have changed since the service-level check).
+        assertBranchAccess(ctx, order.branchId, 'You do not have permission to update orders for this branch');
         if (newBranchId !== undefined && newBranchId !== order.branchId && ctx.role !== 'admin') {
           throw new ForbiddenError('Only central administrators can assign or reassign dispatch branches');
         }
@@ -406,42 +419,52 @@ export class OrdersRepository {
         .from(orderItems)
         .where(eq(orderItems.orderId, orderId));
 
-      // 9. Atomic inventory operations
-      // A. Reserve stock when moving from Pending to Confirmed/Processing/Packed
-      const wasPending = currentStatus === 'Pending';
-      const isConfirming = wasPending && ['Confirmed', 'Processing', 'Packed'].includes(newStatus);
-      if (isConfirming && effectiveBranchId && items.length > 0) {
-        await inventoryRepository.reserveStockWithTx(
-          tx,
-          effectiveBranchId,
-          items.map((i) => ({ productId: i.productId, quantity: i.quantity }))
-        );
-      }
+      // 9. Atomic inventory lifecycle (flag-based, so every movement happens exactly once):
+      //    reserve while open (Pending..Packed) -> deduct on Shipped -> release on Cancelled.
+      const lines = items.map((i) => ({ productId: i.productId, quantity: i.quantity, label: i.titleSnapshot }));
+      let reserved = order.inventoryReserved;
 
-      // B. Deduct on-hand stock and release matching reservation on Shipped
-      if (newStatus === 'Shipped' && effectiveBranchId && items.length > 0) {
-        await inventoryRepository.deductDispatchedStockWithTx(
-          tx,
-          effectiveBranchId,
-          items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
-          order.orderNumber,
-          changedById || ctx?.userId
-        );
-      }
+      if (items.length > 0) {
+        if (newStatus === 'Cancelled') {
+          // Release only a reservation this order actually holds (never after dispatch).
+          if (reserved && order.branchId) {
+            await inventoryRepository.releaseStockReservationWithTx(tx, order.branchId, lines);
+          }
+          reserved = false;
+        } else {
+          // Branch changed together with the status: move the reservation (reserve first, then release).
+          if (reserved && effectiveBranchId !== order.branchId) {
+            if (effectiveBranchId) {
+              await inventoryRepository.reserveStockWithTx(tx, effectiveBranchId, lines);
+            }
+            if (order.branchId) {
+              await inventoryRepository.releaseStockReservationWithTx(tx, order.branchId, lines);
+            }
+            reserved = Boolean(effectiveBranchId);
+          }
 
-      // C. Release stock reservation on Cancelled only if order had one
-      const hadReservedStock = ['Confirmed', 'Processing', 'Packed'].includes(currentStatus);
-      if (newStatus === 'Cancelled' && hadReservedStock && order.branchId && items.length > 0) {
-        await inventoryRepository.releaseStockReservationWithTx(
-          tx,
-          order.branchId,
-          items.map((i) => ({ productId: i.productId, quantity: i.quantity }))
-        );
+          if (newStatus === 'Shipped' && effectiveBranchId) {
+            // Physical deduction; consumes this order's reservation, or only unreserved stock if it has none.
+            await inventoryRepository.deductDispatchedStockWithTx(
+              tx,
+              effectiveBranchId,
+              lines,
+              order.orderNumber,
+              changedById || ctx?.userId,
+              reserved
+            );
+            reserved = false;
+          } else if (!reserved && effectiveBranchId && OPEN_RESERVING_STATUSES.includes(newStatus)) {
+            await inventoryRepository.reserveStockWithTx(tx, effectiveBranchId, lines);
+            reserved = true;
+          }
+        }
       }
 
       // 10. Order update
       const updateData: Record<string, unknown> = {
         status: newStatus,
+        inventoryReserved: reserved,
         updatedAt: new Date().toISOString(),
       };
       if (newBranchId !== undefined) {
@@ -520,48 +543,14 @@ export class OrdersRepository {
         .from(orderItems)
         .where(eq(orderItems.orderId, orderId));
 
-      const hadReservedStock = ['Confirmed', 'Processing', 'Packed'].includes(order.status);
+      const lines = items.map((i) => ({ productId: i.productId, quantity: i.quantity, label: i.titleSnapshot }));
 
+      // Reserve at the destination first (throws on shortfall, rolling everything back),
+      // then release any reservation held at the original branch. Open orders always end up reserved.
       if (items.length > 0) {
-        if (hadReservedStock) {
-          // Reserve sufficient stock at destination BEFORE releasing original reservation, all within same tx
-          await inventoryRepository.reserveStockWithTx(
-            tx,
-            branchId,
-            items.map((i) => ({ productId: i.productId, quantity: i.quantity }))
-          );
-
-          // If original branch exists, release original reservation
-          if (order.branchId) {
-            await inventoryRepository.releaseStockReservationWithTx(
-              tx,
-              order.branchId,
-              items.map((i) => ({ productId: i.productId, quantity: i.quantity }))
-            );
-          }
-        } else {
-          // If order is Pending (no reservation yet), verify destination has sufficient stock available
-          const aggregatedMap = new Map<string, number>();
-          for (const item of items) {
-            aggregatedMap.set(item.productId, (aggregatedMap.get(item.productId) || 0) + item.quantity);
-          }
-          const sortedEntries = Array.from(aggregatedMap.entries()).sort(([a], [b]) => a.localeCompare(b));
-
-          for (const [productId, quantity] of sortedEntries) {
-            const [stock] = await tx
-              .select()
-              .from(inventory)
-              .where(and(eq(inventory.branchId, branchId), eq(inventory.productId, productId)))
-              .for('update')
-              .limit(1);
-
-            const available = stock ? stock.quantityOnHand - stock.reservedQuantity : 0;
-            if (!stock || available < quantity) {
-              throw new BusinessRuleError(
-                `Insufficient available stock for product ${productId} at destination branch ${destBranch.name}. Available: ${Math.max(0, available)}, requested: ${quantity}`
-              );
-            }
-          }
+        await inventoryRepository.reserveStockWithTx(tx, branchId, lines);
+        if (order.inventoryReserved && order.branchId) {
+          await inventoryRepository.releaseStockReservationWithTx(tx, order.branchId, lines);
         }
       }
 
@@ -570,6 +559,7 @@ export class OrdersRepository {
         .update(orders)
         .set({
           branchId,
+          inventoryReserved: items.length > 0,
           updatedAt: new Date().toISOString(),
         })
         .where(eq(orders.id, orderId))

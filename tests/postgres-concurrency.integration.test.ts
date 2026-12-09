@@ -6,6 +6,7 @@ import { drizzle } from 'drizzle-orm/postgres-js';
 import { client } from '../src/db/client';
 import { ordersRepository } from '../src/server/repositories/orders.repository';
 import { shipmentsService } from '../src/server/services/shipments.service';
+import { inventoryService } from '../src/server/services/inventory.service';
 import { BusinessRuleError } from '../src/server/errors';
 import { AuthContext } from '../src/server/auth/types';
 
@@ -183,8 +184,8 @@ describe('PostgreSQL Staging Integration: Concurrency & Transaction Boundaries',
   it('2. Simultaneous dispatch requests deduct stock once and write exactly one movement record', async () => {
     const orderNumber = 'TEST-ORD-CONCUR-02';
     const [order] = await primaryClient`
-      INSERT INTO orders (order_number, user_id, branch_id, status, payment_status, subtotal_amount, total_amount)
-      VALUES (${orderNumber}, ${adminCtx.userId}, ${BRANCH_KHARACH}, 'Confirmed', 'Paid', '450.00', '450.00')
+      INSERT INTO orders (order_number, user_id, branch_id, status, payment_status, subtotal_amount, total_amount, inventory_reserved)
+      VALUES (${orderNumber}, ${adminCtx.userId}, ${BRANCH_KHARACH}, 'Confirmed', 'Paid', '450.00', '450.00', true)
       RETURNING id
     `;
 
@@ -228,8 +229,8 @@ describe('PostgreSQL Staging Integration: Concurrency & Transaction Boundaries',
   it('3. Duplicate cancellation requests release reservation exactly once', async () => {
     const orderNumber = 'TEST-ORD-CONCUR-03';
     const [order] = await primaryClient`
-      INSERT INTO orders (order_number, user_id, branch_id, status, payment_status, subtotal_amount, total_amount)
-      VALUES (${orderNumber}, ${adminCtx.userId}, ${BRANCH_KHARACH}, 'Confirmed', 'Paid', '450.00', '450.00')
+      INSERT INTO orders (order_number, user_id, branch_id, status, payment_status, subtotal_amount, total_amount, inventory_reserved)
+      VALUES (${orderNumber}, ${adminCtx.userId}, ${BRANCH_KHARACH}, 'Confirmed', 'Paid', '450.00', '450.00', true)
       RETURNING id
     `;
 
@@ -303,8 +304,8 @@ describe('PostgreSQL Staging Integration: Concurrency & Transaction Boundaries',
   it('5. Failed branch reassignment due to insufficient destination stock preserves original reservation', async () => {
     const orderNumber = 'TEST-ORD-CONCUR-05';
     const [order] = await primaryClient`
-      INSERT INTO orders (order_number, user_id, branch_id, status, payment_status, subtotal_amount, total_amount)
-      VALUES (${orderNumber}, ${adminCtx.userId}, ${BRANCH_KHARACH}, 'Confirmed', 'Paid', '450.00', '450.00')
+      INSERT INTO orders (order_number, user_id, branch_id, status, payment_status, subtotal_amount, total_amount, inventory_reserved)
+      VALUES (${orderNumber}, ${adminCtx.userId}, ${BRANCH_KHARACH}, 'Confirmed', 'Paid', '450.00', '450.00', true)
       RETURNING id
     `;
 
@@ -386,5 +387,111 @@ describe('PostgreSQL Staging Integration: Concurrency & Transaction Boundaries',
     `;
     assert.strictEqual(stockAfter.quantity_on_hand, 20);
     assert.strictEqual(stockAfter.reserved_quantity, 2);
+  });
+
+  // --------------------------------------------------------------------------
+  // Prompt 3 — reservation at order time, against real PostgreSQL row locks
+  // --------------------------------------------------------------------------
+  const orderTxInput = (orderNumber: string, items: Array<[string, number]>) => ({
+    orderNumber,
+    userId: adminCtx.userId,
+    branchId: BRANCH_KHARACH,
+    subtotalAmount: 450,
+    discountAmount: 0,
+    shippingFee: 0,
+    taxAmount: 0,
+    totalAmount: 450,
+    shippingAddress: {
+      recipientName: 'Staging Parent',
+      recipientPhone: '9876543210',
+      addressLine1: 'Campus Road',
+      city: 'Kharach',
+      state: 'Gujarat',
+      pincode: '394115',
+    },
+    items: items.map(([productId, quantity]) => ({
+      productId,
+      quantity,
+      unitMrp: 450,
+      unitPrice: 450,
+      discountPercent: 0,
+      totalPrice: 450 * quantity,
+      titleSnapshot: productId === PROD_MATH ? 'Real Test Math 10' : 'Real Test Science 10',
+    })),
+  });
+
+  it('7. Two simultaneous orders competing for the last units: exactly one reserves, none oversold', async () => {
+    // 20 on hand at Kharach; both orders want 12.
+    const results = await Promise.allSettled([
+      ordersRepository.createOrderTx(orderTxInput('TEST-ORD-RACE-A', [[PROD_MATH, 12]])),
+      ordersRepository.createOrderTx(orderTxInput('TEST-ORD-RACE-B', [[PROD_MATH, 12]])),
+    ]);
+
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
+    assert.strictEqual(fulfilled.length, 1, 'exactly one order must succeed');
+    assert.strictEqual(rejected.length, 1);
+    assert.ok(rejected[0].reason instanceof BusinessRuleError);
+    assert.match(rejected[0].reason.message, /Insufficient available stock/);
+
+    const [stock] = await primaryClient`
+      SELECT quantity_on_hand, reserved_quantity FROM inventory WHERE branch_id = ${BRANCH_KHARACH} AND product_id = ${PROD_MATH}
+    `;
+    assert.strictEqual(stock.quantity_on_hand, 20);
+    assert.strictEqual(stock.reserved_quantity, 12);
+
+    const created = await primaryClient`SELECT inventory_reserved FROM orders WHERE order_number LIKE 'TEST-ORD-RACE-%'`;
+    assert.strictEqual(created.length, 1, 'the losing order must not exist');
+    assert.strictEqual(created[0].inventory_reserved, true);
+  });
+
+  it('8. Partial reservation failure rolls back the order, its items and every reservation', async () => {
+    // Math 5 is available (20); Science 16 is not (15).
+    await assert.rejects(
+      ordersRepository.createOrderTx(orderTxInput('TEST-ORD-PARTIAL', [[PROD_MATH, 5], [PROD_SCI, 16]])),
+      BusinessRuleError
+    );
+
+    const orders = await primaryClient`SELECT id FROM orders WHERE order_number = 'TEST-ORD-PARTIAL'`;
+    assert.strictEqual(orders.length, 0);
+    const reserved = await primaryClient`
+      SELECT product_id, reserved_quantity FROM inventory WHERE branch_id = ${BRANCH_KHARACH} ORDER BY product_id
+    `;
+    for (const row of reserved) {
+      assert.strictEqual(row.reserved_quantity, 0, `reservation for ${row.product_id} must be rolled back`);
+    }
+  });
+
+  it('9. Inventory adjustment racing a reservation can never leave reserved > on hand', async () => {
+    // 20 on hand. Concurrently: an order reserves 15 and an adjustment removes 10.
+    const results = await Promise.allSettled([
+      ordersRepository.createOrderTx(orderTxInput('TEST-ORD-ADJ', [[PROD_MATH, 15]])),
+      inventoryService.adjustStock(
+        { branchId: BRANCH_KHARACH, productId: PROD_MATH, quantityDelta: -10, movementType: 'Damaged/Scrap', referenceType: 'MANUAL', referenceId: 'TEST-ORD-ADJ-SCRAP' },
+        adminCtx
+      ),
+    ]);
+    assert.strictEqual(results.filter((r) => r.status === 'fulfilled').length, 1, 'only one of the two can win');
+
+    const [stock] = await primaryClient`
+      SELECT quantity_on_hand, reserved_quantity FROM inventory WHERE branch_id = ${BRANCH_KHARACH} AND product_id = ${PROD_MATH}
+    `;
+    assert.ok(stock.reserved_quantity <= stock.quantity_on_hand, 'reserved must never exceed on-hand');
+    assert.ok(stock.quantity_on_hand >= 0);
+  });
+
+  it('10. Database CHECK constraints reject negative stock and over-reservation', async () => {
+    await assert.rejects(
+      primaryClient`UPDATE inventory SET quantity_on_hand = -1 WHERE branch_id = ${BRANCH_KHARACH} AND product_id = ${PROD_MATH}`,
+      /chk_inventory_on_hand_non_negative|chk_inventory_reserved_within_on_hand/
+    );
+    await assert.rejects(
+      primaryClient`UPDATE inventory SET reserved_quantity = 21 WHERE branch_id = ${BRANCH_KHARACH} AND product_id = ${PROD_MATH}`,
+      /chk_inventory_reserved_within_on_hand/
+    );
+    await assert.rejects(
+      primaryClient`UPDATE inventory SET reserved_quantity = -1 WHERE branch_id = ${BRANCH_KHARACH} AND product_id = ${PROD_MATH}`,
+      /chk_inventory_reserved_non_negative/
+    );
   });
 });

@@ -61,6 +61,8 @@ describe('Phase 5.5D: Production Orders Service, Invariants & Security Boundarie
             bulkDiscountPercent: '10.00',
             bulkThreshold: 5,
             status: 'in_stock',
+            isAbpsApproved: true,
+            categoryIsActive: true,
           };
         }
         return null;
@@ -150,7 +152,7 @@ describe('Phase 5.5D: Production Orders Service, Invariants & Security Boundarie
     });
 
     it('rejects order creation if product is unavailable (discontinued or out_of_stock)', async () => {
-      branchesRepository.findById = (async (id: string) => ({ id })) as any;
+      branchesRepository.findById = (async (id: string) => ({ id, name: 'Test Branch', status: 'active' })) as any;
       productsRepository.findById = (async () => ({
         id: 'prod-discontinued',
         title: 'Legacy Physics Guide',
@@ -221,7 +223,7 @@ describe('Phase 5.5D: Production Orders Service, Invariants & Security Boundarie
     });
 
     it('RULE 1: Creating an order MUST NOT mutate inventory', async () => {
-      branchesRepository.findById = (async (id: string) => ({ id })) as any;
+      branchesRepository.findById = (async (id: string) => ({ id, name: 'Test Branch', status: 'active' })) as any;
       productsRepository.findById = (async (id: string) => ({
         id,
         title: 'Science Exemplar',
@@ -230,6 +232,8 @@ describe('Phase 5.5D: Production Orders Service, Invariants & Security Boundarie
         bulkThreshold: 0,
         bulkDiscountPercent: '0',
         status: 'in_stock',
+        isAbpsApproved: true,
+        categoryIsActive: true,
       })) as any;
 
       ordersRepository.createOrderTx = (async (input: any) => ({

@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { auditService } from '@/server/services/audit.service';
 import { auditLogFilterSchema, createAuditLogSchema } from '@/server/validation/audit';
-import { extractAuthContext, requireAuth, requireRole } from '@/server/auth/guard';
+import { extractAuthContext, requireAuth, requireRole, resolveBranchScope } from '@/server/auth/guard';
 import { handleApiError, paginatedResponse, successResponse } from '@/server/utils/api-response';
 
 export async function GET(req: NextRequest) {
@@ -35,25 +35,29 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const ctx = await extractAuthContext(req);
+    // Audit entries can only be written by authenticated staff, and only for branches they can
+    // access; the actor identity always comes from the session, never from the request body.
+    const ctx = requireAuth(await extractAuthContext(req));
+    requireRole(ctx, ['admin', 'branch_admin', 'warehouse', 'sales']);
     const body = await req.json();
 
     const clientIp = req.headers.get('x-forwarded-for')?.split(',')[0].trim() || req.headers.get('x-real-ip') || undefined;
     const userAgent = req.headers.get('user-agent') || undefined;
 
     const validatedData = createAuditLogSchema.parse(body);
+    const branchId = resolveBranchScope(ctx, validatedData.branchId) ?? validatedData.branchId;
 
     const logEntry = await auditService.log(
       {
         action: validatedData.action,
         entityType: validatedData.entityType,
         entityId: validatedData.entityId,
-        branchId: validatedData.branchId,
+        branchId,
         details: validatedData.details,
         ipAddress: clientIp,
         userAgent,
       },
-      ctx || undefined
+      ctx
     );
 
     return successResponse(logEntry, 201);

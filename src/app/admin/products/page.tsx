@@ -21,7 +21,7 @@ import { ProductTable } from '@/components/admin/products/ProductTable';
 import { Button, buttonVariants } from '@/components/ui/Button';
 
 export default function AdminProductsPage() {
-  const { products, toggleProductStatus, deleteProduct, resetToDefaults } = useProducts();
+  const { products, toggleProductStatus, deleteProduct, resetToDefaults, error: loadError, isDemoData } = useProducts();
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -126,11 +126,15 @@ export default function AdminProductsPage() {
     return { total, active, lowStock, outOfStock, discontinued };
   }, [products]);
 
-  const handleToggleStatus = (id: string) => {
+  const handleToggleStatus = async (id: string) => {
     const target = products.find((p) => p.id === id);
     const newStatus = target?.status === 'discontinued' ? 'active' : 'discontinued';
-    toggleProductStatus(id);
-    showToast(`"${target?.title || 'Product'}" marked as ${newStatus}.`);
+    const result = await toggleProductStatus(id);
+    showToast(
+      result.success
+        ? `"${target?.title || 'Product'}" marked as ${newStatus}.`
+        : `Status not changed: ${result.error || 'the update failed.'}`
+    );
   };
 
   const showToast = (msg: string) => {
@@ -261,8 +265,21 @@ export default function AdminProductsPage() {
         filteredCount={filteredProducts.length}
       />
 
+      {loadError && (
+        <div role="alert" className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-center justify-between gap-3 text-xs text-red-800 font-medium">
+          <span>
+            {isDemoData
+              ? `Catalogue API unavailable (${loadError}); showing development demo data.`
+              : `The catalogue could not be loaded: ${loadError}`}
+          </span>
+          <Button variant="outline" size="sm" onClick={resetToDefaults}>
+            Retry
+          </Button>
+        </div>
+      )}
+
       {/* Products Table or Empty State */}
-      {filteredProducts.length === 0 ? (
+      {filteredProducts.length === 0 && loadError && !isDemoData ? null : filteredProducts.length === 0 ? (
         <AdminEmptyState
           icon={<BookOpen className="w-6 h-6 text-slate-400" />}
           title="No catalog titles match your filters"

@@ -3,6 +3,7 @@ import { ordersRepository } from '../repositories/orders.repository';
 import { CreateShipmentInput, ShipmentFilterInput, UpdateShipmentStatusInput } from '../validation/shipments';
 import { BusinessRuleError, ForbiddenError, NotFoundError } from '../errors';
 import { AuthContext } from '../auth/types';
+import { assertBranchAccess, resolveBranchScope } from '../auth/guard';
 
 export class ShipmentsService {
   async listShipments(filters: ShipmentFilterInput, ctx?: AuthContext) {
@@ -10,13 +11,7 @@ export class ShipmentsService {
       if (ctx.role === 'customer') {
         throw new ForbiddenError('Customers cannot list all shipments');
       }
-      if (ctx.role === 'branch_admin' || ctx.role === 'warehouse') {
-        if (ctx.branchId) {
-          filters.originBranchId = ctx.branchId;
-        } else {
-          filters.originBranchId = '00000000-0000-0000-0000-000000000000';
-        }
-      }
+      filters.originBranchId = resolveBranchScope(ctx, filters.originBranchId, 'You do not have permission to view shipments for this branch') ?? filters.originBranchId;
     }
     return await shipmentsRepository.findMany(filters);
   }
@@ -39,11 +34,7 @@ export class ShipmentsService {
           notes: undefined,
         };
       }
-      if (ctx.role === 'branch_admin' || ctx.role === 'warehouse') {
-        if (!ctx.branchId || !shipment.originBranchId || shipment.originBranchId !== ctx.branchId) {
-          throw new ForbiddenError('You do not have permission to view shipments for this branch');
-        }
-      }
+      assertBranchAccess(ctx, shipment.originBranchId, 'You do not have permission to view shipments for this branch');
     }
 
     return shipment;
@@ -66,11 +57,7 @@ export class ShipmentsService {
           notes: undefined,
         };
       }
-      if (ctx.role === 'branch_admin' || ctx.role === 'warehouse') {
-        if (!ctx.branchId || !shipment.originBranchId || shipment.originBranchId !== ctx.branchId) {
-          throw new ForbiddenError('You do not have permission to view shipments for this branch');
-        }
-      }
+      assertBranchAccess(ctx, shipment.originBranchId, 'You do not have permission to view shipments for this branch');
     }
 
     return shipment;
@@ -87,10 +74,8 @@ export class ShipmentsService {
         if (order.userId !== ctx.userId) {
           throw new ForbiddenError('You do not have permission to view tracking for this order');
         }
-      } else if (ctx.role === 'branch_admin' || ctx.role === 'warehouse' || ctx.role === 'sales') {
-        if (!ctx.branchId || order.branchId !== ctx.branchId) {
-          throw new ForbiddenError('You do not have permission to view shipments for this branch');
-        }
+      } else {
+        assertBranchAccess(ctx, order.branchId, 'You do not have permission to view tracking for this order');
       }
     }
 
@@ -140,10 +125,10 @@ export class ShipmentsService {
       if (ctx.role === 'customer') {
         throw new ForbiddenError('Customers cannot create shipments');
       }
-      if (ctx.role === 'branch_admin' || ctx.role === 'warehouse') {
-        if (!ctx.branchId || !order.branchId || order.branchId !== ctx.branchId) {
-          throw new ForbiddenError('You do not have permission to create shipments for this branch');
-        }
+      assertBranchAccess(ctx, order.branchId, 'You do not have permission to create shipments for this branch');
+      // A scoped user may not dispatch from another branch either.
+      if (input.originBranchId) {
+        assertBranchAccess(ctx, input.originBranchId, 'You do not have permission to create shipments for this branch');
       }
     }
 
@@ -170,11 +155,7 @@ export class ShipmentsService {
       if (ctx.role === 'customer') {
         throw new ForbiddenError('Customers cannot update shipment milestones');
       }
-      if (ctx.role === 'branch_admin' || ctx.role === 'warehouse') {
-        if (!ctx.branchId || !shipment.originBranchId || shipment.originBranchId !== ctx.branchId) {
-          throw new ForbiddenError('You do not have permission to update shipments for this branch');
-        }
-      }
+      assertBranchAccess(ctx, shipment.originBranchId, 'You do not have permission to update shipments for this branch');
     }
 
     const result = await shipmentsRepository.addMilestoneTx(shipmentId, input);

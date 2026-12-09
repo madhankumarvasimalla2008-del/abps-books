@@ -172,6 +172,14 @@ export class InventoryRepository {
         );
       }
 
+      // On-hand stock may never drop below what is already reserved for open orders.
+      const reserved = existing ? existing.reservedQuantity : 0;
+      if (newQty < reserved) {
+        throw new Error(
+          `Insufficient stock. ${reserved} unit(s) are reserved for open orders; on-hand stock cannot go below that (requested on-hand: ${newQty})`
+        );
+      }
+
       let invId = existing?.id;
 
       if (existing) {
@@ -224,11 +232,17 @@ export class InventoryRepository {
     });
   }
 
+  /**
+   * Reserves available stock (quantityOnHand - reservedQuantity) for every item inside `tx`.
+   * Rows are locked FOR UPDATE in a stable (productId) order to avoid deadlocks between concurrent
+   * orders; any shortfall throws and the caller's transaction rolls back every reservation.
+   */
   async reserveStockWithTx(
     tx: DbTransaction,
     branchId: string,
-    items: Array<{ productId: string; quantity: number }>
+    items: Array<{ productId: string; quantity: number; label?: string }>
   ) {
+    const labels = new Map(items.map((i) => [i.productId, i.label]));
     const sortedEntries = this.aggregateAndSortItems(items);
 
     for (const [productId, quantity] of sortedEntries) {
@@ -241,8 +255,9 @@ export class InventoryRepository {
 
       const available = stock ? stock.quantityOnHand - stock.reservedQuantity : 0;
       if (!stock || available < quantity) {
+        const name = labels.get(productId) ? `"${labels.get(productId)}"` : `product ${productId}`;
         throw new BusinessRuleError(
-          `Insufficient available stock for product ${productId} at branch ${branchId}. Available: ${Math.max(0, available)}, requested: ${quantity}`
+          `Insufficient available stock for ${name} at branch ${branchId}. Available: ${Math.max(0, available)}, requested: ${quantity}`
         );
       }
 
@@ -305,7 +320,8 @@ export class InventoryRepository {
     branchId: string,
     items: Array<{ productId: string; quantity: number }>,
     orderNumber: string,
-    performedBy?: string
+    performedBy?: string,
+    consumeReservation = true
   ) {
     const sortedEntries = this.aggregateAndSortItems(items);
 
@@ -330,7 +346,16 @@ export class InventoryRepository {
           );
         }
 
-        const newReserved = Math.max(0, stock.reservedQuantity - quantity);
+        // An order without its own reservation must not consume units reserved by other orders.
+        if (!consumeReservation && stock.quantityOnHand - stock.reservedQuantity < quantity) {
+          throw new BusinessRuleError(
+            `Cannot dispatch: insufficient unreserved stock for product ${productId} at branch ${branchId}. Available: ${Math.max(0, stock.quantityOnHand - stock.reservedQuantity)}, required: ${quantity}`
+          );
+        }
+
+        const newReserved = consumeReservation
+          ? Math.max(0, stock.reservedQuantity - quantity)
+          : stock.reservedQuantity;
 
         await tx
           .update(inventory)

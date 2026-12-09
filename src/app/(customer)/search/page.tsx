@@ -8,12 +8,13 @@ import { BookCard } from '@/components/customer/BookCard';
 import { Breadcrumbs } from '@/components/ui/Breadcrumbs';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Button } from '@/components/ui/Button';
+import { DemoCatalogNotice } from '@/components/customer/DemoCatalogNotice';
 
 export default function SearchPage() {
   const searchParams = useSearchParams();
   const initialQuery = searchParams.get('q') || '';
   const router = useRouter();
-  const { products } = useProducts();
+  const { products, error: catalogError, isDemoData } = useProducts();
 
   const [query, setQuery] = useState(initialQuery);
   const [selectedSubject, setSelectedSubject] = useState('');
@@ -117,13 +118,15 @@ export default function SearchPage() {
           </span>
         </div>
 
+        <DemoCatalogNotice />
+
         {results.length > 0 ? (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             {results.map((product) => (
               <BookCard key={product.id} product={product} />
             ))}
           </div>
-        ) : (
+        ) : catalogError && !isDemoData ? null : (
           <EmptyState
             icon={<BookOpen className="w-8 h-8" />}
             title="No search results matched"

@@ -18,7 +18,7 @@ function BooksCatalogContent() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { products } = useProducts();
+  const { products, error: catalogError, isDemoData } = useProducts();
   const { categories } = useCategories();
 
   // Initialize state from URL params
@@ -478,7 +478,7 @@ function BooksCatalogContent() {
           {/* Product Grid or No-Results State */}
           {filteredProducts.length > 0 ? (
             <ProductGrid products={filteredProducts} />
-          ) : (
+          ) : catalogError && !isDemoData ? null : (
             <CatalogEmptyState
               searchQuery={searchQuery}
               hasActiveFilters={activeFilterCount > 0}

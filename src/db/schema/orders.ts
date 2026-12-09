@@ -1,4 +1,4 @@
-import { pgTable, uuid, varchar, text, integer, numeric, timestamp, index } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, text, integer, numeric, timestamp, index, boolean } from 'drizzle-orm/pg-core';
 import { orderStatusEnum, paymentStatusEnum, paymentMethodEnum, upiSubMethodEnum, upiAppEnum } from './enums';
 import { branches } from './business';
 import { products } from './catalog';
@@ -23,6 +23,8 @@ export const orders = pgTable('orders', {
   currency: varchar('currency', { length: 10 }).default('INR').notNull(),
   customerNotes: text('customer_notes'),
   internalNotes: text('internal_notes'),
+  /** True while this order holds a stock reservation at `branchId` (set on reserve, cleared on release/dispatch). */
+  inventoryReserved: boolean('inventory_reserved').default(false).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).defaultNow().notNull(),
   deletedAt: timestamp('deleted_at', { withTimezone: true, mode: 'string' }),

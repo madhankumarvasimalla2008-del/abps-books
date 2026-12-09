@@ -7,6 +7,7 @@ import { Breadcrumbs } from '@/components/ui/Breadcrumbs';
 import { useCategories } from '@/context/CategoryContext';
 import { useProducts } from '@/context/ProductContext';
 import { sanitizeCustomerText } from '@/lib/customerText';
+import { DemoCatalogNotice } from '@/components/customer/DemoCatalogNotice';
 
 const categoryImages = ['/images/category-tile-textbooks.jpg', '/images/category-tile-reference.jpg', '/images/category-tile-workbooks.jpg', '/images/category-tile-materials.jpg'];
 
@@ -17,6 +18,7 @@ export default function CategoriesPage() {
   const subjects = Array.from(new Set(products.map((book) => book.subject))).sort();
   return <div className="space-y-10">
     <Breadcrumbs items={[{ label: 'Categories & classes' }]} />
+    <DemoCatalogNotice />
     <div className="store-catalog-heading"><p className="store-eyebrow">A WORLD OF LEARNING</p><h1>Find your place on the shelf.</h1><p className="text-sm text-[#61717B] mt-3">Explore by collection, class or subject. A clear path to the books you need.</p></div>
     <section aria-labelledby="category-heading"><div className="store-section-heading"><h2 id="category-heading">The collections</h2><Link href="/books" className="store-text-link">All books <ArrowRight size={17} /></Link></div><div className="store-collection-grid">{categories.map((category, index) => {
       const count = products.filter((book) => book.categoryId === category.id || book.category.toLowerCase() === category.name.toLowerCase()).length;

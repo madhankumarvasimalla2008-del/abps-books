@@ -54,6 +54,8 @@ describe('ABPS Books — Independent Customer Delivery Suite', () => {
             bulkThreshold: 50,
             bulkDiscountPercent: '10',
             status: 'in_stock',
+            isAbpsApproved: true,
+            categoryIsActive: true,
           };
         }
         return null;
@@ -359,6 +361,8 @@ describe('ABPS Books — Independent Customer Delivery Suite', () => {
         mrp: '200.00',
         sellingPrice: '180.00',
         status: 'in_stock',
+        isAbpsApproved: true,
+        categoryIsActive: true,
       })) as any;
 
       ordersRepository.createOrderTx = (async (input: any) => {

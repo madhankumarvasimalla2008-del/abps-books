@@ -3,6 +3,7 @@ import { productsService } from '@/server/services/products.service';
 import { updateProductSchema } from '@/server/validation/products';
 import { extractAuthContext, requireAuth, requireRole } from '@/server/auth/guard';
 import { handleApiError, successResponse } from '@/server/utils/api-response';
+import { resolveCatalogScope } from '@/server/services/catalog-visibility';
 
 interface RouteContext {
   params: Promise<{ id: string }>;
@@ -11,7 +12,8 @@ interface RouteContext {
 export async function GET(req: NextRequest, { params }: RouteContext) {
   try {
     const { id } = await params;
-    const product = await productsService.getProductById(id);
+    const scope = await resolveCatalogScope(req);
+    const product = await productsService.getProductById(id, { publicOnly: scope === 'public' });
     return successResponse(product);
   } catch (error) {
     return handleApiError(error);
