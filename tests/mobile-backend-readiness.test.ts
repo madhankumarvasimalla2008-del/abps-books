@@ -315,7 +315,7 @@ describe('ABPS Books — Phase 3B: Mobile Backend Readiness Suite', () => {
 
     it('strictly guarantees getOrderTracking is read-only and never mutates order or inventory', async () => {
       let orderMutated = false;
-      let inventoryMutated = false;
+      const inventoryMutated = false;
 
       ordersRepository.findById = async () => ({
         id: 'ord-readonly-1',

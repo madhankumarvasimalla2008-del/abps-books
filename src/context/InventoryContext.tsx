@@ -1,5 +1,6 @@
 'use client';
 
+import { useDataAccess } from './AuthContext';
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { InventoryMovement } from '@/types';
 import { useProducts } from '@/context/ProductContext';
@@ -214,13 +215,15 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  // Only request data this user can access (avoids guaranteed 401/403 calls on every page load).
+  const { canLoadStaffData } = useDataAccess();
   useEffect(() => {
-    refreshInventory();
-  }, [refreshInventory]);
+    if (canLoadStaffData) refreshInventory();
+  }, [refreshInventory, canLoadStaffData]);
 
   useEffect(() => {
-    refreshMovements();
-  }, [refreshMovements]);
+    if (canLoadStaffData) refreshMovements();
+  }, [refreshMovements, canLoadStaffData]);
 
   const getStock = useCallback(
     (productId: string): InventoryItemStock | undefined => {

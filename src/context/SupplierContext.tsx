@@ -1,5 +1,6 @@
 'use client';
 
+import { useDataAccess } from './AuthContext';
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { Supplier } from '@/types';
 import { MOCK_SUPPLIERS } from '@/data/mockData';
@@ -148,9 +149,11 @@ export function SupplierProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  // Only request data this user can access (avoids guaranteed 401/403 calls on every page load).
+  const { canLoadStaffData } = useDataAccess();
   useEffect(() => {
-    refreshSuppliers();
-  }, [refreshSuppliers]);
+    if (canLoadStaffData) refreshSuppliers();
+  }, [refreshSuppliers, canLoadStaffData]);
 
   // Combined suppliers list (custom modifications override API/mock by ID)
   const allSuppliers: Supplier[] = useMemo(() => {

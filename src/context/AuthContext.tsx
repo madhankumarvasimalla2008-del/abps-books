@@ -525,3 +525,18 @@ export function useAuth() {
   }
   return context;
 }
+
+const STAFF_ROLES = ['admin', 'branch_admin', 'warehouse', 'sales'];
+
+/**
+ * Who may load which data, once authentication has resolved. Providers use this to skip API
+ * calls that would only be rejected (401/403) — e.g. staff-only lists for storefront visitors.
+ */
+export function useDataAccess() {
+  const { user, isLoading } = useAuth();
+  const ready = !isLoading;
+  return {
+    canLoadUserData: ready && Boolean(user),
+    canLoadStaffData: ready && Boolean(user && STAFF_ROLES.includes(user.role)),
+  };
+}

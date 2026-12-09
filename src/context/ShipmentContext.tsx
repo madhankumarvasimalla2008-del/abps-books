@@ -1,5 +1,6 @@
 'use client';
 
+import { useDataAccess } from './AuthContext';
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { Shipment, ShipmentStatus, ShipmentMilestone } from '@/types';
 import { MOCK_SHIPMENTS } from '@/data/mockData';
@@ -193,9 +194,11 @@ export function ShipmentProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  // Only request data this user can access (avoids guaranteed 401/403 calls on every page load).
+  const { canLoadStaffData } = useDataAccess();
   useEffect(() => {
-    refreshShipments();
-  }, [refreshShipments]);
+    if (canLoadStaffData) refreshShipments();
+  }, [refreshShipments, canLoadStaffData]);
 
   // Combined shipment list (custom modifications override API/mock data by ID)
   const allShipments: Shipment[] = useMemo(() => {

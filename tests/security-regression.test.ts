@@ -333,7 +333,7 @@ describe('Phase 7: Comprehensive Platform Security Regression Suite', () => {
   describe('12. Nested Navigation Controls Verification', () => {
     it('verifies 0 nested <Link><Button> elements exist in the src/ codebase', () => {
       function walkDir(dir: string): string[] {
-        let results: string[] = [];
+        const results: string[] = [];
         for (const file of fs.readdirSync(dir)) {
           const fullPath = path.join(dir, file);
           const stat = fs.statSync(fullPath);

@@ -15,10 +15,11 @@ import {
   UPISubMethod,
   SupportedUPIApp,
 } from '@/types';
-import { MOCK_ORDERS, MOCK_BRANCHES, MOCK_PRODUCTS, createMockTimeline } from '@/data/mockData';
+import { MOCK_ORDERS, MOCK_BRANCHES, createMockTimeline } from '@/data/mockData';
+import { useProducts } from './ProductContext';
 import { useCart } from './CartContext';
 import { useTransactions } from './TransactionContext';
-import { useAuth } from './AuthContext';
+import { useAuth, useDataAccess } from './AuthContext';
 
 export interface CreateOrderInput {
   cart: Cart;
@@ -474,9 +475,11 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  // Only request data this user can access (avoids guaranteed 401/403 calls on every page load).
+  const { canLoadUserData } = useDataAccess();
   useEffect(() => {
-    refreshOrders();
-  }, [refreshOrders]);
+    if (canLoadUserData) refreshOrders();
+  }, [refreshOrders, canLoadUserData]);
 
   // Merge server and demo orders using strict role scoping
   const activeOrders = useMemo(() => {
@@ -982,6 +985,8 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
     [getOrder, updateOrderInState]
   );
 
+  const { products: catalogProducts } = useProducts();
+
   const reorder = useCallback(
     (orderId: string): ReorderResult => {
       const targetOrder = getOrder(orderId);
@@ -993,51 +998,39 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
+      // Only re-add titles that are currently in the customer-visible catalogue; never
+      // fabricate a product from the historical order snapshot.
       let addedCount = 0;
+      let skippedCount = 0;
       targetOrder.items.forEach((orderItem) => {
-        let product = MOCK_PRODUCTS.find((p) => p.id === orderItem.productId);
-        if (!product) {
-          product = {
-            id: orderItem.productId,
-            title: orderItem.productTitle || orderItem.title,
-            isbn: orderItem.isbn,
-            sku: orderItem.sku,
-            publisher: orderItem.publisher,
-            author: 'Curriculum Team',
-            edition: 'Current Edition',
-            academicYear: '2025-26',
-            grade: orderItem.grade,
-            subject: orderItem.subject,
-            category: 'Textbooks',
-            categoryId: 'c1',
-            mrp: orderItem.unitPrice,
-            sellingPrice: orderItem.unitPrice,
-            bulkDiscountPercent: 0,
-            bulkThreshold: 0,
-            stockQuantity: 100,
-            reservedQuantity: 0,
-            lowStockThreshold: 10,
-            description: orderItem.productTitle,
-            coverImage: '/file.svg',
-            language: 'English',
-            pages: 200,
-            weightGrams: 300,
-            status: 'in_stock',
-            abpsApproved: true,
-          };
+        const product = catalogProducts.find((p) => p.id === orderItem.productId);
+        if (!product || product.status === 'discontinued' || product.status === 'out_of_stock') {
+          skippedCount++;
+          return;
         }
-
         addItem(product, orderItem.quantity);
         addedCount++;
       });
 
+      if (addedCount === 0) {
+        return {
+          success: false,
+          itemsCount: 0,
+          message: 'None of the titles from this order are currently available.',
+        };
+      }
+
+      const skippedNote =
+        skippedCount > 0
+          ? ` ${skippedCount} ${skippedCount === 1 ? 'title is' : 'titles are'} no longer available.`
+          : '';
       return {
         success: true,
         itemsCount: addedCount,
-        message: `Added ${addedCount} ${addedCount === 1 ? 'title' : 'titles'} from Order ${targetOrder.id} to your cart.`,
+        message: `Added ${addedCount} ${addedCount === 1 ? 'title' : 'titles'} from Order ${targetOrder.id} to your cart.${skippedNote}`,
       };
     },
-    [getOrder, addItem]
+    [getOrder, addItem, catalogProducts]
   );
 
   const updateOrderStatus = useCallback(

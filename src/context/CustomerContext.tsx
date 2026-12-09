@@ -3,7 +3,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { Customer, Address } from '@/types';
 import { MOCK_CUSTOMERS, MOCK_BRANCHES } from '@/data/mockData';
-import { useAuth } from './AuthContext';
+import { useAuth, useDataAccess } from './AuthContext';
 
 export interface SavedAddress {
   id: string;
@@ -252,9 +252,11 @@ export function CustomerProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  // Only request data this user can access (avoids guaranteed 401/403 calls on every page load).
+  const { canLoadStaffData } = useDataAccess();
   useEffect(() => {
-    refreshCustomers();
-  }, [refreshCustomers]);
+    if (canLoadStaffData) refreshCustomers();
+  }, [refreshCustomers, canLoadStaffData]);
 
   useEffect(() => {
     refreshAddresses();

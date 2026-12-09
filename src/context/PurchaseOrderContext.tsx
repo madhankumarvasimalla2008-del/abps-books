@@ -1,5 +1,6 @@
 'use client';
 
+import { useDataAccess } from './AuthContext';
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { PurchaseOrder, PurchaseOrderItem } from '@/types';
 import { MOCK_PURCHASE_ORDERS } from '@/data/mockData';
@@ -159,9 +160,11 @@ export function PurchaseOrderProvider({ children }: { children: React.ReactNode 
     }
   }, []);
 
+  // Only request data this user can access (avoids guaranteed 401/403 calls on every page load).
+  const { canLoadStaffData } = useDataAccess();
   useEffect(() => {
-    refreshPurchaseOrders();
-  }, [refreshPurchaseOrders]);
+    if (canLoadStaffData) refreshPurchaseOrders();
+  }, [refreshPurchaseOrders, canLoadStaffData]);
 
   // Combined purchase orders list (custom modifications override API/mock by ID)
   const allPurchaseOrders: PurchaseOrder[] = useMemo(() => {

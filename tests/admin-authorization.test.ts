@@ -129,8 +129,7 @@ describe('Phase 6.2B: Admin Authorization Matrix & Real Role Enforcement', () =>
   // 5. Demo persona cannot override real Supabase admin session
   // --------------------------------------------------------------------------
   it('5. Demo persona cannot override real Supabase admin session', async () => {
-    let originalSelect: typeof db.select;
-    originalSelect = db.select;
+    const originalSelect: typeof db.select = db.select;
 
     try {
       const realAdminSupabaseUser: SupabaseUser = {

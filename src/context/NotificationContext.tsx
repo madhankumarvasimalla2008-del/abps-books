@@ -1,5 +1,6 @@
 'use client';
 
+import { useDataAccess } from './AuthContext';
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { NotificationItem } from '@/types';
 import { MOCK_NOTIFICATIONS } from '@/data/mockData';
@@ -119,9 +120,11 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     }
   }, []);
 
+  // Only request data this user can access (avoids guaranteed 401/403 calls on every page load).
+  const { canLoadUserData } = useDataAccess();
   useEffect(() => {
-    refreshNotifications();
-  }, [refreshNotifications]);
+    if (canLoadUserData) refreshNotifications();
+  }, [refreshNotifications, canLoadUserData]);
 
   // Combined notification list (custom modifications override API/mock data by ID)
   const allNotifications: NotificationItem[] = useMemo(() => {
