@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect, useCallback, Suspense } from 'react';
+import React, { useState, useMemo, useCallback, Suspense } from 'react';
 import { useRouter, useSearchParams, usePathname } from 'next/navigation';
 import { SlidersHorizontal, X } from 'lucide-react';
 import { useProducts } from '@/context/ProductContext';
@@ -49,8 +49,21 @@ function BooksCatalogContent() {
   const [sortOption, setSortOption] = useState<SortOption>(paramSort);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
 
-  // Sync state if URL changes externally (e.g., browser back/forward)
-  useEffect(() => {
+  // Sync state if URL changes externally (e.g., browser back/forward), adjusted during render
+  const urlStateKey = JSON.stringify([
+    paramQ,
+    paramGrade,
+    paramSubject,
+    paramCategory,
+    paramPublisher,
+    paramAvailability,
+    paramMinPrice,
+    paramMaxPrice,
+    paramSort,
+  ]);
+  const [syncedUrlStateKey, setSyncedUrlStateKey] = useState(urlStateKey);
+  if (urlStateKey !== syncedUrlStateKey) {
+    setSyncedUrlStateKey(urlStateKey);
     setSearchQuery(paramQ);
     setFilters({
       grade: paramGrade,
@@ -62,17 +75,7 @@ function BooksCatalogContent() {
       maxPrice: paramMaxPrice,
     });
     setSortOption(paramSort);
-  }, [
-    paramQ,
-    paramGrade,
-    paramSubject,
-    paramCategory,
-    paramPublisher,
-    paramAvailability,
-    paramMinPrice,
-    paramMaxPrice,
-    paramSort,
-  ]);
+  }
 
   // Push updated parameters to URL
   const updateUrl = useCallback(

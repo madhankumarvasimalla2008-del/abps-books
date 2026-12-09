@@ -118,7 +118,7 @@ export class NotificationsRepository {
   }
 
   async update(id: string, data: UpdateNotificationInput) {
-    const values: any = {};
+    const values: Partial<typeof notifications.$inferInsert> = {};
     if (data.isRead !== undefined) {
       values.isRead = data.isRead;
       values.readAt = data.isRead ? new Date().toISOString() : null;

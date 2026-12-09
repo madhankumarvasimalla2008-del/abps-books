@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, use } from 'react';
+import React, { useState, useMemo, use } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Search, RotateCcw, BookOpen } from 'lucide-react';
 import { useProducts } from '@/context/ProductContext';
@@ -20,9 +20,12 @@ export default function SearchPage() {
   const [selectedSubject, setSelectedSubject] = useState('');
   const [selectedGrade, setSelectedGrade] = useState('');
 
-  useEffect(() => {
-    setQuery(searchParams.get('q') || '');
-  }, [searchParams]);
+  // Follow the URL query when it changes (adjusted during render).
+  const [syncedQuery, setSyncedQuery] = useState(initialQuery);
+  if (initialQuery !== syncedQuery) {
+    setSyncedQuery(initialQuery);
+    setQuery(initialQuery);
+  }
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();

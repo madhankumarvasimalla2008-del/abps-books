@@ -60,7 +60,7 @@ export function getAccountDisplayName(
   }
 
   // 2. Supabase user_metadata.full_name or user_metadata.name
-  const meta = (user as any)?.user_metadata;
+  const meta = user.user_metadata;
   const metaFullName = meta?.full_name?.trim();
   if (metaFullName && !isGenericAccountName(metaFullName)) {
     return normalizeDisplayName(metaFullName);

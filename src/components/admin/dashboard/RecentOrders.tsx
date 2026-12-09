@@ -13,7 +13,7 @@ export interface RecentOrderItem {
   branchCode?: string | null;
   totalCopies?: number;
   totalAmount: number;
-  status: any;
+  status: string;
   items?: Array<{ quantity: number }>;
 }
 

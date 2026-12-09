@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Search, X } from 'lucide-react';
 
 export interface CatalogSearchProps {
@@ -16,9 +16,12 @@ export const CatalogSearch: React.FC<CatalogSearchProps> = ({
 }) => {
   const [value, setValue] = useState(initialValue);
 
-  useEffect(() => {
+  // Reset the field when the initial value changes (adjusted during render).
+  const [syncedInitialValue, setSyncedInitialValue] = useState(initialValue);
+  if (initialValue !== syncedInitialValue) {
+    setSyncedInitialValue(initialValue);
     setValue(initialValue);
-  }, [initialValue]);
+  }
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

@@ -22,6 +22,7 @@ import { AdminPageHeader } from '@/components/admin/AdminPageHeader';
 import { Button, buttonVariants } from '@/components/ui/Button';
 import { useProducts } from '@/context/ProductContext';
 import { CATALOG_IMPORT_LIMITS, CatalogImportPreviewResult } from '@/server/validation/catalog-import';
+import { getErrorMessage } from '@/lib/errors';
 
 const MAX_UPLOAD_MB = CATALOG_IMPORT_LIMITS.maxFileBytes / (1024 * 1024);
 
@@ -119,8 +120,8 @@ export default function AdminCatalogImportPage() {
       } else {
         setActiveTab('valid');
       }
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Error occurred during preview validation.');
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err) || 'Error occurred during preview validation.');
     } finally {
       setIsLoadingPreview(false);
     }
@@ -156,8 +157,8 @@ export default function AdminCatalogImportPage() {
         pending: json.data?.pendingReviewCount ?? 0,
       });
       await refreshProducts();
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Error occurred while committing catalog items.');
+    } catch (err) {
+      setErrorMessage(getErrorMessage(err) || 'Error occurred while committing catalog items.');
     } finally {
       setIsCommitting(false);
     }

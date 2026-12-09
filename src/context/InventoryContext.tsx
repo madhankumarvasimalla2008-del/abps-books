@@ -5,6 +5,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { InventoryMovement } from '@/types';
 import { useProducts } from '@/context/ProductContext';
 import { MOCK_INVENTORY_MOVEMENTS } from '@/data/mockData';
+import { getErrorMessage } from '@/lib/errors';
 
 export interface InventoryItemStock {
   productId: string;
@@ -62,7 +63,44 @@ export function computeInventoryStatus(
   return 'in_stock';
 }
 
-function mapApiInventoryToFrontend(item: any): InventoryItemStock {
+/** Inventory row as returned by /api/inventory. */
+interface ApiInventoryRecord {
+  productId: string;
+  branchId?: string;
+  quantityOnHand?: number | null;
+  reorderThreshold?: number | null;
+  reservedQuantity?: number | null;
+  availableQuantity?: number | null;
+  status?: string;
+  updatedAt?: string | null;
+  aisleLocation?: string | null;
+  rackLocation?: string | null;
+  shelfLocation?: string | null;
+  binLocation?: string | null;
+}
+
+/** Inventory movement as returned by /api/inventory/movements. */
+interface ApiInventoryMovement {
+  id?: string | null;
+  productId: string;
+  productTitle?: string | null;
+  title?: string | null;
+  productSku?: string | null;
+  sku?: string | null;
+  movementType?: InventoryMovement['type'] | null;
+  quantity?: number | null;
+  previousQuantity?: number | null;
+  newQuantity?: number | null;
+  referenceId?: string | null;
+  notes?: string | null;
+  reason?: string | null;
+  performedBy?: string | null;
+  createdAt?: string | null;
+}
+
+function mapApiInventoryToFrontend(raw: unknown): InventoryItemStock {
+  // API JSON boundary: the payload is trusted to follow the documented /api/inventory shape.
+  const item = raw as ApiInventoryRecord;
   const stockQuantity = typeof item.quantityOnHand === 'number' ? item.quantityOnHand : 0;
   const lowStockThreshold = typeof item.reorderThreshold === 'number' ? item.reorderThreshold : 50;
   const status = computeInventoryStatus(stockQuantity, lowStockThreshold, item.status);
@@ -93,7 +131,8 @@ function mapApiInventoryToFrontend(item: any): InventoryItemStock {
   };
 }
 
-function mapApiMovementToFrontend(item: any): InventoryMovement {
+function mapApiMovementToFrontend(raw: unknown): InventoryMovement {
+  const item = raw as ApiInventoryMovement;
   const dateStr = item.createdAt
     ? new Date(item.createdAt).toLocaleString('en-GB', {
         day: '2-digit',
@@ -123,6 +162,60 @@ function mapApiMovementToFrontend(item: any): InventoryMovement {
 
 const InventoryContext = createContext<InventoryContextType | undefined>(undefined);
 
+/** Outcome of one inventory request. `records` is omitted when the current records should be kept. */
+interface InventoryLoadResult {
+  records?: Record<string, InventoryItemStock>;
+  error?: string;
+}
+
+// Fetch inventory from API, layered over the product-derived baseline. Never rejects.
+async function fetchInventoryRecords(
+  baseline: Record<string, InventoryItemStock>
+): Promise<InventoryLoadResult> {
+  try {
+    const response = await fetch('/api/inventory?pageSize=100');
+    if (response.ok) {
+      const json = await response.json();
+      const rawList = json?.data || (Array.isArray(json) ? json : []);
+      if (Array.isArray(rawList) && rawList.length > 0) {
+        const mappedRecords: Record<string, InventoryItemStock> = { ...baseline };
+        rawList.forEach((item: unknown) => {
+          const mapped = mapApiInventoryToFrontend(item);
+          mappedRecords[mapped.productId] = mapped;
+        });
+        return { records: mappedRecords };
+      }
+      return { records: process.env.NODE_ENV === 'production' ? {} : baseline };
+    }
+    return process.env.NODE_ENV !== 'production' ? { records: baseline } : {};
+  } catch (err) {
+    console.warn('Inventory list API fetch fallback:', getErrorMessage(err));
+    return {
+      error: getErrorMessage(err) || 'Error loading inventory',
+      ...(process.env.NODE_ENV !== 'production' ? { records: baseline } : {}),
+    };
+  }
+}
+
+// Fetch movements from API. Resolves to undefined when the current list should be kept.
+async function fetchMovementList(): Promise<InventoryMovement[] | undefined> {
+  try {
+    const response = await fetch('/api/inventory/movements?pageSize=100');
+    if (response.ok) {
+      const json = await response.json();
+      const rawList = json?.data || (Array.isArray(json) ? json : []);
+      if (Array.isArray(rawList) && rawList.length > 0) {
+        return rawList.map(mapApiMovementToFrontend);
+      }
+      return process.env.NODE_ENV === 'production' ? [] : MOCK_INVENTORY_MOVEMENTS;
+    }
+    return process.env.NODE_ENV !== 'production' ? MOCK_INVENTORY_MOVEMENTS : undefined;
+  } catch (err) {
+    console.warn('Inventory movements API fetch fallback:', getErrorMessage(err));
+    return process.env.NODE_ENV !== 'production' ? MOCK_INVENTORY_MOVEMENTS : undefined;
+  }
+}
+
 export function InventoryProvider({ children }: { children: React.ReactNode }) {
   const { products, updateProduct } = useProducts();
   const [inventoryRecords, setInventoryRecords] = useState<Record<string, InventoryItemStock>>({});
@@ -149,81 +242,54 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     return initial;
   }, [products]);
 
-  // Fetch inventory from API
+  // Apply a settled inventory request to state.
+  const applyInventoryLoad = useCallback((result: InventoryLoadResult) => {
+    if (result.records) setInventoryRecords(result.records);
+    if (result.error) setError(result.error);
+    setIsLoading(false);
+    setIsInitialized(true);
+  }, []);
+
   const refreshInventory = useCallback(async () => {
     setIsLoading(true);
     setError(null);
-    try {
-      const response = await fetch('/api/inventory?pageSize=100');
-      if (response.ok) {
-        const json = await response.json();
-        const rawList = json?.data || (Array.isArray(json) ? json : []);
-        if (Array.isArray(rawList) && rawList.length > 0) {
-          const mappedRecords: Record<string, InventoryItemStock> = { ...initialRecordsFromProducts };
-          rawList.forEach((item: any) => {
-            const mapped = mapApiInventoryToFrontend(item);
-            mappedRecords[mapped.productId] = mapped;
-          });
-          setInventoryRecords(mappedRecords);
-        } else if (process.env.NODE_ENV === 'production') {
-          setInventoryRecords({});
-        } else {
-          setInventoryRecords(initialRecordsFromProducts);
-        }
-      } else {
-        if (process.env.NODE_ENV !== 'production') {
-          setInventoryRecords(initialRecordsFromProducts);
-        }
-      }
-    } catch (err: any) {
-      console.warn('Inventory list API fetch fallback:', err.message);
-      setError(err.message || 'Error loading inventory');
-      if (process.env.NODE_ENV !== 'production') {
-        setInventoryRecords(initialRecordsFromProducts);
-      }
-    } finally {
-      setIsLoading(false);
-      setIsInitialized(true);
-    }
-  }, [initialRecordsFromProducts]);
+    applyInventoryLoad(await fetchInventoryRecords(initialRecordsFromProducts));
+  }, [initialRecordsFromProducts, applyInventoryLoad]);
 
-  // Fetch movements from API
-  const refreshMovements = useCallback(async () => {
-    try {
-      const response = await fetch('/api/inventory/movements?pageSize=100');
-      if (response.ok) {
-        const json = await response.json();
-        const rawList = json?.data || (Array.isArray(json) ? json : []);
-        if (Array.isArray(rawList) && rawList.length > 0) {
-          const mapped = rawList.map(mapApiMovementToFrontend);
-          setMovements(mapped);
-        } else if (process.env.NODE_ENV === 'production') {
-          setMovements([]);
-        } else {
-          setMovements(MOCK_INVENTORY_MOVEMENTS);
-        }
-      } else {
-        if (process.env.NODE_ENV !== 'production') {
-          setMovements(MOCK_INVENTORY_MOVEMENTS);
-        }
-      }
-    } catch (err: any) {
-      console.warn('Inventory movements API fetch fallback:', err.message);
-      if (process.env.NODE_ENV !== 'production') {
-        setMovements(MOCK_INVENTORY_MOVEMENTS);
-      }
-    }
+  const applyMovementLoad = useCallback((loaded: InventoryMovement[] | undefined) => {
+    if (loaded) setMovements(loaded);
   }, []);
 
+  const refreshMovements = useCallback(async () => {
+    applyMovementLoad(await fetchMovementList());
+  }, [applyMovementLoad]);
+
   // Only request data this user can access (avoids guaranteed 401/403 calls on every page load).
+  // The inventory list reloads when access is granted or the product baseline changes; mark that
+  // reload as started during render, then fetch in the effect.
   const { canLoadStaffData } = useDataAccess();
+  const [loadStartedFor, setLoadStartedFor] = useState<{
+    access: boolean;
+    baseline: Record<string, InventoryItemStock>;
+  } | null>(null);
+  if (
+    !loadStartedFor ||
+    loadStartedFor.access !== canLoadStaffData ||
+    loadStartedFor.baseline !== initialRecordsFromProducts
+  ) {
+    setLoadStartedFor({ access: canLoadStaffData, baseline: initialRecordsFromProducts });
+    if (canLoadStaffData) {
+      setIsLoading(true);
+      setError(null);
+    }
+  }
   useEffect(() => {
-    if (canLoadStaffData) refreshInventory();
-  }, [refreshInventory, canLoadStaffData]);
+    if (canLoadStaffData) fetchInventoryRecords(initialRecordsFromProducts).then(applyInventoryLoad);
+  }, [initialRecordsFromProducts, applyInventoryLoad, canLoadStaffData]);
 
   useEffect(() => {
-    if (canLoadStaffData) refreshMovements();
-  }, [refreshMovements, canLoadStaffData]);
+    if (canLoadStaffData) fetchMovementList().then(applyMovementLoad);
+  }, [applyMovementLoad, canLoadStaffData]);
 
   const getStock = useCallback(
     (productId: string): InventoryItemStock | undefined => {

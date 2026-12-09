@@ -48,7 +48,7 @@ function isValidEmail(email: string): boolean {
 export async function provisionAdminUser(
   input: ProvisionAdminInput,
   supabaseAdmin?: SupabaseClient,
-  dbInstance: any = db
+  dbInstance: Pick<typeof db, 'transaction'> = db
 ): Promise<ProvisionAdminResult> {
   const email = input.email?.trim().toLowerCase();
   const fullName = input.fullName?.trim();
@@ -156,7 +156,7 @@ export async function provisionAdminUser(
   }
 
   // 4. Synchronize with PostgreSQL Schema in a single transaction
-  await dbInstance.transaction(async (tx: any) => {
+  await dbInstance.transaction(async (tx) => {
     // 4a. Check if user already exists in auth_users
     const [existingAuthUser] = await tx
       .select({ id: authUsers.id })

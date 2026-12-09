@@ -64,13 +64,15 @@ export default function AdminOrderDetailPage({
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
 
-  // Sync tracking input initial state when order is found
-  React.useEffect(() => {
+  // Sync tracking input initial state when order is found (adjusted during render)
+  const [syncedOrder, setSyncedOrder] = useState<typeof order | null>(null);
+  if (order !== syncedOrder) {
+    setSyncedOrder(order);
     if (order) {
       setCarrier(order.courierPartner || order.carrier || 'Delhivery Logistics');
       setTrackingNo(order.trackingNumber || '');
     }
-  }, [order]);
+  }
 
   const handleCopyId = (id: string) => {
     navigator.clipboard.writeText(id);

@@ -5,6 +5,8 @@ import { User, Role } from '@/types';
 import { supabaseBrowser } from '@/lib/supabase/client';
 import { getSiteOrigin } from '@/lib/site-url';
 import { normalizeIndianPhone } from '@/lib/phone';
+import { getErrorMessage } from '@/lib/errors';
+import { useHydrated } from '@/lib/use-hydrated';
 
 interface AuthContextType {
   user: User | null;
@@ -171,14 +173,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return null;
   }, []);
 
+  // Without a browser Supabase client there is no session to resolve (user stays null):
+  // stop loading once hydrated. Server and hydration renders keep isLoading true, as before.
+  const hydrated = useHydrated();
+  if (hydrated && !supabaseBrowser && isLoading) {
+    setIsLoading(false);
+  }
+
   useEffect(() => {
     let mounted = true;
     let initialResolutionDone = false;
 
     if (!supabaseBrowser) {
       activeSessionUserIdRef.current = null;
-      setUser(null);
-      setIsLoading(false);
       return;
     }
 
@@ -310,8 +317,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { error: null, role: (authUser?.role as Role) || 'customer' };
       }
       return { error: null };
-    } catch (err: any) {
-      return { error: err?.message || 'Failed to sign in' };
+    } catch (err) {
+      return { error: getErrorMessage(err) || 'Failed to sign in' };
     }
   };
 
@@ -346,8 +353,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { error: null, needsEmailConfirmation: false };
       }
       return { error: null, needsEmailConfirmation: true };
-    } catch (err: any) {
-      return { error: err?.message || 'Failed to sign up' };
+    } catch (err) {
+      return { error: getErrorMessage(err) || 'Failed to sign up' };
     }
   };
 
@@ -377,8 +384,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { error: error.message };
       }
       return { error: null };
-    } catch (err: any) {
-      return { error: err?.message || 'Failed to initialize Google sign-in' };
+    } catch (err) {
+      return { error: getErrorMessage(err) || 'Failed to initialize Google sign-in' };
     }
   };
 
@@ -398,8 +405,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { error: error.message };
       }
       return { error: null };
-    } catch (err: any) {
-      return { error: err?.message || 'Failed to send verification code' };
+    } catch (err) {
+      return { error: getErrorMessage(err) || 'Failed to send verification code' };
     }
   };
 
@@ -432,8 +439,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { error: null, role: (authUser?.role as Role) || 'customer' };
       }
       return { error: null, role: 'customer' };
-    } catch (err: any) {
-      return { error: err?.message || 'Failed to verify OTP' };
+    } catch (err) {
+      return { error: getErrorMessage(err) || 'Failed to verify OTP' };
     }
   };
 
@@ -468,8 +475,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { error: error.message };
       }
       return { error: null };
-    } catch (err: any) {
-      return { error: err?.message || 'Failed to request password reset' };
+    } catch (err) {
+      return { error: getErrorMessage(err) || 'Failed to request password reset' };
     }
   };
 
@@ -485,8 +492,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { error: error.message };
       }
       return { error: null };
-    } catch (err: any) {
-      return { error: err?.message || 'Failed to update password' };
+    } catch (err) {
+      return { error: getErrorMessage(err) || 'Failed to update password' };
     }
   };
 

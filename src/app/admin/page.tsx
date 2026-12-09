@@ -14,45 +14,55 @@ import { QuickActions } from '@/components/admin/dashboard/QuickActions';
 import { Button, buttonVariants } from '@/components/ui/Button';
 import { DashboardData } from '@/types/dashboard';
 import { NotificationItem } from '@/types';
+import { getErrorMessage } from '@/lib/errors';
+
+// Load dashboard data. Never rejects; failures are reported as `error`.
+async function loadDashboardData(): Promise<{ data: DashboardData | null; error: string | null }> {
+  try {
+    const res = await fetch('/api/admin/dashboard');
+    if (!res.ok) {
+      const errorJson = await res.json().catch(() => null);
+      throw new Error(
+        errorJson?.error?.message ||
+        errorJson?.message ||
+        `Failed to load dashboard data (status ${res.status})`
+      );
+    }
+    const json = await res.json();
+    const dashboardData: DashboardData = json?.data || json;
+    return { data: dashboardData, error: null };
+  } catch (err) {
+    console.error('Error fetching admin dashboard operational data:', err);
+    return { data: null, error: getErrorMessage(err) || 'Failed to load dashboard operations data' };
+  }
+}
 
 export default function AdminDashboardPage() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const applyDashboardLoad = useCallback((result: Awaited<ReturnType<typeof loadDashboardData>>) => {
+    setData(result.data);
+    if (result.error) setError(result.error);
+    setIsLoading(false);
+  }, []);
+
   const fetchDashboard = useCallback(async () => {
     setIsLoading(true);
     setError(null);
-    try {
-      const res = await fetch('/api/admin/dashboard');
-      if (!res.ok) {
-        const errorJson = await res.json().catch(() => null);
-        throw new Error(
-          errorJson?.error?.message ||
-          errorJson?.message ||
-          `Failed to load dashboard data (status ${res.status})`
-        );
-      }
-      const json = await res.json();
-      const dashboardData: DashboardData = json?.data || json;
-      setData(dashboardData);
-    } catch (err: any) {
-      console.error('Error fetching admin dashboard operational data:', err);
-      setError(err?.message || 'Failed to load dashboard operations data');
-      setData(null);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+    applyDashboardLoad(await loadDashboardData());
+  }, [applyDashboardLoad]);
 
   useEffect(() => {
-    fetchDashboard();
-  }, [fetchDashboard]);
+    loadDashboardData().then(applyDashboardLoad);
+  }, [applyDashboardLoad]);
 
   // Map server activity to NotificationItem format for RecentActivity
+  const recentActivity = data?.recentActivity;
   const activityItems: NotificationItem[] = React.useMemo(() => {
-    if (!data?.recentActivity) return [];
-    return data.recentActivity.map((a) => ({
+    if (!recentActivity) return [];
+    return recentActivity.map((a) => ({
       id: a.id,
       title: a.title,
       message: a.message,
@@ -62,7 +72,7 @@ export default function AdminDashboardPage() {
       isRead: a.isRead,
       linkUrl: a.actionUrl || undefined,
     }));
-  }, [data?.recentActivity]);
+  }, [recentActivity]);
 
   return (
     <div className="space-y-6 pb-12">

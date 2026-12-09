@@ -1,5 +1,5 @@
 import { hasGlobalAccess, resolveBranchScope } from '../auth/guard';
-import { and, asc, desc, eq, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lte, ne, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '@/db';
 import {
   orders,
@@ -30,7 +30,7 @@ export class DashboardRepository {
   async getDashboardData(ctx: AuthContext): Promise<DashboardData> {
     // 1. Scoping conditions based on user role and branch
     const orderConditions = [isNull(orders.deletedAt)];
-    const inventoryConditions: any[] = [];
+    const inventoryConditions: SQL[] = [];
 
     // Throws for branch-scoped staff without a branch assignment (never falls back to global).
     const branchScope = resolveBranchScope(ctx);

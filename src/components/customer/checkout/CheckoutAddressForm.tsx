@@ -141,7 +141,7 @@ export const CheckoutAddressForm: React.FC<CheckoutAddressFormProps> = ({
         detectedLocality: detectedArea,
         promptHouseStreet: isLocalityOnly || missingPremises,
       });
-    } catch (err: any) {
+    } catch (err) {
       setLocationError(formatGeolocationErrorMessage(err));
     } finally {
       setIsDetectingLocation(false);

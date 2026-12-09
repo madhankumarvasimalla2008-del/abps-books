@@ -4,6 +4,8 @@ import { useDataAccess } from './AuthContext';
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { Supplier } from '@/types';
 import { MOCK_SUPPLIERS } from '@/data/mockData';
+import { useHydrated } from '@/lib/use-hydrated';
+import { getErrorMessage } from '@/lib/errors';
 
 export interface CreateSupplierInput {
   name: string;
@@ -54,7 +56,30 @@ interface SupplierContextType {
   refreshSuppliers?: () => Promise<void>;
 }
 
-export function mapApiSupplierToFrontend(item: any): Supplier {
+/** Supplier as returned by /api/suppliers. */
+interface ApiSupplier {
+  id: string;
+  name?: string | null;
+  code?: string | null;
+  contactPerson?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  addressLine1?: string | null;
+  addressLine2?: string | null;
+  city?: string | null;
+  state?: string | null;
+  gstNumber?: string | null;
+  gstin?: string | null;
+  paymentTerms?: string | null;
+  suppliedPublishers?: string[] | null;
+  activePurchaseOrders?: number | null;
+  status?: string | null;
+}
+
+export function mapApiSupplierToFrontend(raw: unknown): Supplier {
+  // API JSON boundary: the payload is trusted to follow the documented /api/suppliers shape.
+  const item = raw as ApiSupplier;
   const addressCombined = item.addressLine1
     ? item.addressLine2
       ? `${item.addressLine1}, ${item.addressLine2}`
@@ -81,6 +106,34 @@ export function mapApiSupplierToFrontend(item: any): Supplier {
 
 const SupplierContext = createContext<SupplierContextType | undefined>(undefined);
 
+/** Outcome of one supplier request. `suppliers` is omitted when the current list should be kept. */
+interface SupplierLoadResult {
+  suppliers?: Supplier[];
+  error?: string;
+}
+
+// Fetch suppliers from backend API. Never rejects; failures are reported in the result.
+async function fetchSupplierList(): Promise<SupplierLoadResult> {
+  try {
+    const response = await fetch('/api/suppliers?pageSize=100');
+    if (response.ok) {
+      const json = await response.json();
+      const rawList = json?.data || (Array.isArray(json) ? json : []);
+      if (Array.isArray(rawList) && rawList.length > 0) {
+        return { suppliers: rawList.map(mapApiSupplierToFrontend) };
+      }
+      return { suppliers: process.env.NODE_ENV === 'production' ? [] : MOCK_SUPPLIERS };
+    }
+    return process.env.NODE_ENV !== 'production' ? { suppliers: MOCK_SUPPLIERS } : {};
+  } catch (err) {
+    console.warn('Suppliers API fetch fallback:', getErrorMessage(err));
+    return {
+      error: getErrorMessage(err) || 'Error loading suppliers',
+      ...(process.env.NODE_ENV !== 'production' ? { suppliers: MOCK_SUPPLIERS } : {}),
+    };
+  }
+}
+
 const SUPPLIERS_STORAGE_KEY = 'abps_admin_suppliers_v1';
 
 export function SupplierProvider({ children }: { children: React.ReactNode }) {
@@ -90,8 +143,11 @@ export function SupplierProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Restore modified suppliers from localStorage safely after hydration
-  useEffect(() => {
+  // Restore modified suppliers from localStorage once, after hydration
+  const hydrated = useHydrated();
+  const [storageRestored, setStorageRestored] = useState(false);
+  if (hydrated && !storageRestored) {
+    setStorageRestored(true);
     try {
       const saved = localStorage.getItem(SUPPLIERS_STORAGE_KEY);
       if (saved) {
@@ -103,7 +159,7 @@ export function SupplierProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       console.warn('Could not restore supplier data from storage', err);
     }
-  }, []);
+  }
 
   // Persist modified suppliers to localStorage
   useEffect(() => {
@@ -115,45 +171,34 @@ export function SupplierProvider({ children }: { children: React.ReactNode }) {
     }
   }, [customSuppliers, isInitialized]);
 
-  // Fetch suppliers from backend API
+  // Apply a settled supplier request to state.
+  const applySupplierLoad = useCallback((result: SupplierLoadResult) => {
+    if (result.suppliers) setApiSuppliers(result.suppliers);
+    if (result.error) setError(result.error);
+    setIsLoading(false);
+    setIsInitialized(true);
+  }, []);
+
   const refreshSuppliers = useCallback(async () => {
     setIsLoading(true);
     setError(null);
-    try {
-      const response = await fetch('/api/suppliers?pageSize=100');
-      if (response.ok) {
-        const json = await response.json();
-        const rawList = json?.data || (Array.isArray(json) ? json : []);
-        if (Array.isArray(rawList) && rawList.length > 0) {
-          const mapped = rawList.map(mapApiSupplierToFrontend);
-          setApiSuppliers(mapped);
-        } else if (process.env.NODE_ENV === 'production') {
-          setApiSuppliers([]);
-        } else {
-          setApiSuppliers(MOCK_SUPPLIERS);
-        }
-      } else {
-        if (process.env.NODE_ENV !== 'production') {
-          setApiSuppliers(MOCK_SUPPLIERS);
-        }
-      }
-    } catch (err: any) {
-      console.warn('Suppliers API fetch fallback:', err.message);
-      setError(err.message || 'Error loading suppliers');
-      if (process.env.NODE_ENV !== 'production') {
-        setApiSuppliers(MOCK_SUPPLIERS);
-      }
-    } finally {
-      setIsLoading(false);
-      setIsInitialized(true);
-    }
-  }, []);
+    applySupplierLoad(await fetchSupplierList());
+  }, [applySupplierLoad]);
 
   // Only request data this user can access (avoids guaranteed 401/403 calls on every page load).
+  // Mark the load as started during render when access is granted, then fetch in the effect.
   const { canLoadStaffData } = useDataAccess();
+  const [loadStartedFor, setLoadStartedFor] = useState(false);
+  if (canLoadStaffData !== loadStartedFor) {
+    setLoadStartedFor(canLoadStaffData);
+    if (canLoadStaffData) {
+      setIsLoading(true);
+      setError(null);
+    }
+  }
   useEffect(() => {
-    if (canLoadStaffData) refreshSuppliers();
-  }, [refreshSuppliers, canLoadStaffData]);
+    if (canLoadStaffData) fetchSupplierList().then(applySupplierLoad);
+  }, [applySupplierLoad, canLoadStaffData]);
 
   // Combined suppliers list (custom modifications override API/mock by ID)
   const allSuppliers: Supplier[] = useMemo(() => {

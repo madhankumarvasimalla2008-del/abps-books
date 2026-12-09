@@ -79,9 +79,11 @@ export function createSupabaseClientFromRequest(
   const { url: supabaseUrl, anonKey: supabaseAnonKey } = getPublicSupabaseConfig();
 
   let cookiesList: Array<{ name: string; value: string }> = [];
-  if ('cookies' in req && typeof (req as any).cookies?.getAll === 'function') {
+  // NextRequest exposes parsed cookies; a plain Request only has the Cookie header.
+  const requestCookies = (req as Request & { cookies?: { getAll?: () => Array<{ name: string; value: string }> } }).cookies;
+  if (typeof requestCookies?.getAll === 'function') {
     try {
-      cookiesList = (req as any).cookies.getAll();
+      cookiesList = requestCookies.getAll();
     } catch {
       cookiesList = parseSafeCookies(req.headers.get('cookie'));
     }
@@ -112,8 +114,9 @@ let adminClientFactory: (() => SupabaseClient) | null = null;
 /**
  * Injects a custom Supabase Admin Client factory (primarily for automated testing).
  */
-export function setSupabaseAdminClientFactory(factory: (() => SupabaseClient | any) | null) {
-  adminClientFactory = factory as any;
+export function setSupabaseAdminClientFactory(factory: (() => unknown) | null) {
+  // Test doubles implement only the parts of the client they exercise.
+  adminClientFactory = factory as (() => SupabaseClient) | null;
 }
 
 /**

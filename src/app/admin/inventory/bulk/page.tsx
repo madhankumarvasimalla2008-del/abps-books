@@ -45,7 +45,7 @@ export default function BulkStockAdjustPage() {
 
   // Global batch reason & reference defaults
   const [batchReason, setBatchReason] = useState('Routine stock adjustment');
-  const [batchRefId, setBatchRefId] = useState(`BULK-${Date.now().toString().slice(-4)}`);
+  const [batchRefId, setBatchRefId] = useState(() => `BULK-${Date.now().toString().slice(-4)}`);
 
   // Distinct Filter options
   const categories = useMemo(() => {

@@ -12,7 +12,7 @@ import {
   Save,
 } from 'lucide-react';
 import { Product, GradeLevel, Subject } from '@/types';
-import { CreateProductInput, UpdateProductInput } from '@/context/ProductContext';
+import { CreateProductInput } from '@/context/ProductContext';
 import { useCategories } from '@/context/CategoryContext';
 import { Button, buttonVariants } from '@/components/ui/Button';
 
@@ -81,7 +81,7 @@ const LANGUAGE_OPTIONS = ['English', 'Hindi', 'Sanskrit', 'Bilingual', 'Regional
 
 export interface ProductFormProps {
   initialData?: Partial<Product>;
-  onSubmit: (data: CreateProductInput | UpdateProductInput) => void;
+  onSubmit: (data: CreateProductInput) => void;
   isSubmitting?: boolean;
   mode: 'create' | 'edit';
   productId?: string;
@@ -700,7 +700,7 @@ export const ProductForm: React.FC<ProductFormProps> = ({
             <select
               id="form-status"
               value={status}
-              onChange={(e) => setStatus(e.target.value as any)}
+              onChange={(e) => setStatus(e.target.value as typeof status)}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white text-slate-900 text-xs"
             >
               <option value="in_stock">Active (In Stock)</option>

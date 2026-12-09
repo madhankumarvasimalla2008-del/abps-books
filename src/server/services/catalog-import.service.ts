@@ -460,7 +460,7 @@ export class CatalogImportService {
 
       // 11. Status and Approval (Requirement 6: Never publish unless reviewed & approved)
       const rawStatus = (row.status?.toLowerCase() || 'in_stock') as ValidatedCatalogItem['status'];
-      if (!SUPPORTED_PRODUCT_STATUSES.includes(rawStatus as any)) {
+      if (!(SUPPORTED_PRODUCT_STATUSES as readonly string[]).includes(rawStatus)) {
         rowErrors.push(
           `Status '${row.status}' is invalid. Supported statuses: ${SUPPORTED_PRODUCT_STATUSES.join(', ')}`
         );

@@ -69,7 +69,7 @@ export default function NewProductPage() {
 
       {/* Reusable Product Form */}
       <ProductForm
-        onSubmit={handleSubmit as any}
+        onSubmit={handleSubmit}
         isSubmitting={isSubmitting}
         mode="create"
       />

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Search, Truck, X } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 
@@ -17,9 +17,12 @@ export const TrackingLookup: React.FC<TrackingLookupProps> = ({
 }) => {
   const [query, setQuery] = useState(initialValue);
 
-  useEffect(() => {
+  // Reset the field when the initial value changes (adjusted during render).
+  const [syncedInitialValue, setSyncedInitialValue] = useState(initialValue);
+  if (initialValue !== syncedInitialValue) {
+    setSyncedInitialValue(initialValue);
     setQuery(initialValue);
-  }, [initialValue]);
+  }
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

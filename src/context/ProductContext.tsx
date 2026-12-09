@@ -6,6 +6,7 @@ import { Product, GradeLevel, Subject } from '@/types';
 import { MOCK_PRODUCTS } from '@/data/mockData';
 import {
   ApiResult,
+  CatalogLoadState,
   canUseDemoFixtures,
   requestCatalogApi,
   resolveCatalogLoad,
@@ -73,7 +74,44 @@ interface ProductContextType {
 
 const ProductContext = createContext<ProductContextType | undefined>(undefined);
 
-export function mapApiProductToFrontend(item: any): Product {
+/** Product fields as returned by /api/products (numeric columns may arrive as strings). */
+export interface ApiProduct {
+  id: string;
+  title: string;
+  isbn: string;
+  sku: string;
+  publisher: string;
+  author?: string | null;
+  edition?: string | null;
+  academicYear?: string | null;
+  grade?: string | null;
+  subject?: string | null;
+  categoryName?: string | null;
+  category?: string | null;
+  categoryId?: string | null;
+  mrp?: number | string | null;
+  sellingPrice?: number | string | null;
+  bulkDiscountPercent?: number | string | null;
+  bulkThreshold?: number | string | null;
+  stockQuantity?: number | string | null;
+  reservedQuantity?: number | string | null;
+  lowStockThreshold?: number | string | null;
+  description?: string | null;
+  coverImageUrl?: string | null;
+  coverImage?: string | null;
+  language?: string | null;
+  pages?: number | string | null;
+  weightGrams?: number | string | null;
+  isFeatured?: boolean | null;
+  featured?: boolean | null;
+  status?: Product['status'] | null;
+  isAbpsApproved?: boolean | null;
+  abpsApproved?: boolean | null;
+}
+
+export function mapApiProductToFrontend(raw: unknown): Product {
+  // API JSON boundary: the payload is trusted to follow the documented /api/products shape.
+  const item = raw as ApiProduct;
   return {
     id: item.id,
     title: item.title,
@@ -178,6 +216,20 @@ export function buildUpdateProductPayload(updates: UpdateProductInput): Record<s
   return payload;
 }
 
+async function fetchProductList(scopeQuery: string): Promise<CatalogLoadState<Product>> {
+  const res = await requestCatalogApi(`/api/products?pageSize=100${scopeQuery}`, {
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    console.warn('Product catalogue request failed:', res.error);
+  }
+  return resolveCatalogLoad<Product>(
+    res.ok ? { ok: true, items: toList(res.data).map(mapApiProductToFrontend) } : res,
+    MOCK_PRODUCTS,
+    canUseDemoFixtures()
+  );
+}
+
 export function ProductProvider({ children }: { children: React.ReactNode }) {
   // Admin screens request the staff catalogue view (includes products awaiting approval);
   // every other screen gets the customer-visible catalogue.
@@ -191,30 +243,30 @@ export function ProductProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [isDemoData, setIsDemoData] = useState(false);
 
-  const fetchProducts = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
-    const res = await requestCatalogApi(`/api/products?pageSize=100${scopeQuery}`, {
-      cache: 'no-store',
-    });
-    if (!res.ok) {
-      console.warn('Product catalogue request failed:', res.error);
-    }
-    const state = resolveCatalogLoad<Product>(
-      res.ok ? { ok: true, items: toList(res.data).map(mapApiProductToFrontend) } : res,
-      MOCK_PRODUCTS,
-      canUseDemoFixtures()
-    );
+  const applyProductLoad = useCallback((state: CatalogLoadState<Product>) => {
     setProducts(state.items);
     setError(state.error);
     setIsDemoData(state.isDemoData);
     setIsLoading(false);
     setIsInitialized(true);
-  }, [scopeQuery]);
+  }, []);
 
+  const fetchProducts = useCallback(async () => {
+    setIsLoading(true);
+    setError(null);
+    applyProductLoad(await fetchProductList(scopeQuery));
+  }, [scopeQuery, applyProductLoad]);
+
+  // When the catalogue scope changes, mark the reload as started during render; fetch in the effect.
+  const [loadedScope, setLoadedScope] = useState(scopeQuery);
+  if (scopeQuery !== loadedScope) {
+    setLoadedScope(scopeQuery);
+    setIsLoading(true);
+    setError(null);
+  }
   useEffect(() => {
-    fetchProducts();
-  }, [fetchProducts]);
+    fetchProductList(scopeQuery).then(applyProductLoad);
+  }, [scopeQuery, applyProductLoad]);
 
   const getProduct = useCallback(
     (id: string): Product | undefined => {

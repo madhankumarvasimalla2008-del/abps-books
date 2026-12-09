@@ -4,7 +4,13 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { usePathname } from 'next/navigation';
 import { Category, GradeLevel } from '@/types';
 import { MOCK_CATEGORIES } from '@/data/mockData';
-import { canUseDemoFixtures, requestCatalogApi, resolveCatalogLoad, toList } from '@/lib/catalog-client';
+import {
+  CatalogLoadState,
+  canUseDemoFixtures,
+  requestCatalogApi,
+  resolveCatalogLoad,
+  toList,
+} from '@/lib/catalog-client';
 
 export interface CreateCategoryInput {
   name: string;
@@ -46,7 +52,20 @@ interface CategoryContextType {
 
 const CategoryContext = createContext<CategoryContextType | undefined>(undefined);
 
-export function mapApiCategoryToFrontend(item: any): Category {
+/** Category fields as returned by /api/categories. */
+export interface ApiCategory {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string | null;
+  bookCount?: number | null;
+  gradeLevels?: string[] | null;
+  iconName?: string | null;
+}
+
+export function mapApiCategoryToFrontend(raw: unknown): Category {
+  // API JSON boundary: the payload is trusted to follow the documented /api/categories shape.
+  const item = raw as ApiCategory;
   return {
     id: item.id,
     name: item.name,
@@ -61,6 +80,20 @@ export function mapApiCategoryToFrontend(item: any): Category {
 const DEMO_READ_ONLY_ERROR =
   'The demo catalogue is read-only. Connect the database to create or edit categories.';
 
+async function fetchCategoryList(scopeQuery: string): Promise<CatalogLoadState<Category>> {
+  const res = await requestCatalogApi(`/api/categories?pageSize=100${scopeQuery}`, {
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    console.warn('Category request failed:', res.error);
+  }
+  return resolveCatalogLoad<Category>(
+    res.ok ? { ok: true, items: toList(res.data).map(mapApiCategoryToFrontend) } : res,
+    MOCK_CATEGORIES,
+    canUseDemoFixtures()
+  );
+}
+
 export function CategoryProvider({ children }: { children: React.ReactNode }) {
   // Admin screens request the staff view (includes inactive categories).
   const pathname = usePathname();
@@ -72,30 +105,30 @@ export function CategoryProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [isDemoData, setIsDemoData] = useState(false);
 
-  const fetchCategories = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
-    const res = await requestCatalogApi(`/api/categories?pageSize=100${scopeQuery}`, {
-      cache: 'no-store',
-    });
-    if (!res.ok) {
-      console.warn('Category request failed:', res.error);
-    }
-    const state = resolveCatalogLoad<Category>(
-      res.ok ? { ok: true, items: toList(res.data).map(mapApiCategoryToFrontend) } : res,
-      MOCK_CATEGORIES,
-      canUseDemoFixtures()
-    );
+  const applyCategoryLoad = useCallback((state: CatalogLoadState<Category>) => {
     setCategories(state.items);
     setError(state.error);
     setIsDemoData(state.isDemoData);
     setIsLoading(false);
     setIsInitialized(true);
-  }, [scopeQuery]);
+  }, []);
 
+  const fetchCategories = useCallback(async () => {
+    setIsLoading(true);
+    setError(null);
+    applyCategoryLoad(await fetchCategoryList(scopeQuery));
+  }, [scopeQuery, applyCategoryLoad]);
+
+  // When the catalogue scope changes, mark the reload as started during render; fetch in the effect.
+  const [loadedScope, setLoadedScope] = useState(scopeQuery);
+  if (scopeQuery !== loadedScope) {
+    setLoadedScope(scopeQuery);
+    setIsLoading(true);
+    setError(null);
+  }
   useEffect(() => {
-    fetchCategories();
-  }, [fetchCategories]);
+    fetchCategoryList(scopeQuery).then(applyCategoryLoad);
+  }, [scopeQuery, applyCategoryLoad]);
 
   const getCategory = useCallback(
     (id: string): Category | undefined => {

@@ -33,7 +33,19 @@ export const AddressModal: React.FC<AddressModalProps> = ({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const nameInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
+  // Load the form when the modal opens or its inputs change while open (adjusted during render)
+  const [syncedFor, setSyncedFor] = useState<{
+    isOpen: boolean;
+    addressToEdit: typeof addressToEdit;
+    isFirstAddress: typeof isFirstAddress;
+  } | null>(null);
+  if (
+    !syncedFor ||
+    syncedFor.isOpen !== isOpen ||
+    syncedFor.addressToEdit !== addressToEdit ||
+    syncedFor.isFirstAddress !== isFirstAddress
+  ) {
+    setSyncedFor({ isOpen, addressToEdit, isFirstAddress });
     if (isOpen) {
       if (addressToEdit) {
         setLabel(addressToEdit.label || '');
@@ -57,6 +69,12 @@ export const AddressModal: React.FC<AddressModalProps> = ({
         setIsDefault(isFirstAddress);
       }
       setErrors({});
+    }
+  }
+
+  // Focus the first field after the modal opens
+  useEffect(() => {
+    if (isOpen) {
       setTimeout(() => {
         nameInputRef.current?.focus();
       }, 50);

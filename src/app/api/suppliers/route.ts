@@ -12,7 +12,7 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const rawParams = {
       search: searchParams.get('search') || undefined,
-      status: (searchParams.get('status') as any) || (searchParams.get('isActive') === 'false' ? 'inactive' : searchParams.get('isActive') === 'true' ? 'active' : undefined),
+      status: searchParams.get('status') || (searchParams.get('isActive') === 'false' ? 'inactive' : searchParams.get('isActive') === 'true' ? 'active' : undefined),
       city: searchParams.get('city') || undefined,
       state: searchParams.get('state') || undefined,
       page: searchParams.get('page') || undefined,

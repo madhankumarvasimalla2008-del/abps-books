@@ -4,6 +4,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { Customer, Address } from '@/types';
 import { MOCK_CUSTOMERS, MOCK_BRANCHES } from '@/data/mockData';
 import { useAuth, useDataAccess } from './AuthContext';
+import { getErrorMessage } from '@/lib/errors';
 
 export interface SavedAddress {
   id: string;
@@ -103,7 +104,42 @@ const DEFAULT_ADDRESSES: SavedAddress[] = [
   },
 ];
 
-function mapApiCustomerToFrontend(item: any): Customer {
+/** Saved-address fields as returned by the customer address API. */
+interface ApiAddress {
+  id: string;
+  title?: string | null;
+  label?: string | null;
+  recipientName?: string | null;
+  recipientPhone?: string | null;
+  phone?: string | null;
+  addressLine1: string;
+  addressLine2?: string | null;
+  city: string;
+  state: string;
+  pincode: string;
+  isDefault?: boolean | null;
+}
+
+/** Customer fields as returned by /api/customers. */
+interface ApiCustomer {
+  id: string;
+  fullName?: string | null;
+  name?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  defaultBranchId?: string | null;
+  branchId?: string | null;
+  branchName?: string | null;
+  designation?: string | null;
+  isActive?: boolean | null;
+  status?: string | null;
+  createdAt?: string | null;
+  addresses?: ApiAddress[] | null;
+}
+
+function mapApiCustomerToFrontend(raw: unknown): Customer {
+  // API JSON boundary: the payload is trusted to follow the documented /api/customers shape.
+  const item = raw as ApiCustomer;
   const status: 'active' | 'inactive' =
     item.isActive === false || item.status === 'inactive' || item.status === 'blocked'
       ? 'inactive'
@@ -130,8 +166,8 @@ function mapApiCustomerToFrontend(item: any): Customer {
         ? {
             id: item.addresses[0].id,
             title: item.addresses[0].title || 'Campus Delivery Address',
-            recipientName: item.addresses[0].recipientName || item.fullName,
-            phone: item.addresses[0].recipientPhone || item.phone,
+            recipientName: item.addresses[0].recipientName || item.fullName || undefined,
+            phone: item.addresses[0].recipientPhone || item.phone || undefined,
             addressLine1: item.addresses[0].addressLine1,
             addressLine2: item.addresses[0].addressLine2 || '',
             city: item.addresses[0].city,
@@ -151,7 +187,8 @@ function mapApiCustomerToFrontend(item: any): Customer {
   };
 }
 
-function mapApiAddressToFrontend(item: any): SavedAddress {
+function mapApiAddressToFrontend(raw: unknown): SavedAddress {
+  const item = raw as ApiAddress;
   return {
     id: item.id,
     label: item.title || item.label || 'Delivery Address',
@@ -164,6 +201,52 @@ function mapApiAddressToFrontend(item: any): SavedAddress {
     pincode: item.pincode || '',
     isDefault: !!item.isDefault,
   };
+}
+
+// Fetch a customer's saved addresses. Resolves to undefined when the current list should be kept.
+async function fetchAddressList(userId: string): Promise<SavedAddress[] | undefined> {
+  try {
+    const response = await fetch(`/api/customers/${userId}/addresses`);
+    if (response.ok) {
+      const json = await response.json();
+      const rawList = json?.data || (Array.isArray(json) ? json : []);
+      if (Array.isArray(rawList) && rawList.length > 0) {
+        return rawList.map(mapApiAddressToFrontend);
+      }
+      if (process.env.NODE_ENV === 'production') return [];
+    }
+  } catch (err) {
+    console.warn('Addresses API fetch notice:', getErrorMessage(err));
+  }
+  return undefined;
+}
+
+/** Outcome of one admin customer request. `items` is omitted when the current list should be kept. */
+interface CustomerLoadResult {
+  items?: Customer[];
+  error?: string;
+}
+
+// Fetch admin customer list from API. Never rejects; failures are reported in the result.
+async function fetchCustomerList(): Promise<CustomerLoadResult> {
+  try {
+    const response = await fetch('/api/customers?pageSize=100');
+    if (response.ok) {
+      const json = await response.json();
+      const rawList = json?.data || (Array.isArray(json) ? json : []);
+      if (Array.isArray(rawList) && rawList.length > 0) {
+        return { items: rawList.map(mapApiCustomerToFrontend) };
+      }
+      return { items: process.env.NODE_ENV === 'production' ? [] : MOCK_CUSTOMERS };
+    }
+    return process.env.NODE_ENV !== 'production' ? { items: MOCK_CUSTOMERS } : {};
+  } catch (err) {
+    console.warn('Customer list API fetch fallback:', getErrorMessage(err));
+    return {
+      error: getErrorMessage(err) || 'Error loading customers',
+      ...(process.env.NODE_ENV !== 'production' ? { items: MOCK_CUSTOMERS } : {}),
+    };
+  }
 }
 
 export function CustomerProvider({ children }: { children: React.ReactNode }) {
@@ -182,8 +265,10 @@ export function CustomerProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Sync profile when user authentication changes
-  useEffect(() => {
+  // Sync profile when user authentication changes (adjusted during render, including the first one)
+  const [profileSource, setProfileSource] = useState<typeof user | undefined>(undefined);
+  if (profileSource !== user) {
+    setProfileSource(user);
     if (user) {
       setProfile({
         name: user.name || '',
@@ -194,73 +279,52 @@ export function CustomerProvider({ children }: { children: React.ReactNode }) {
     } else {
       setProfile(DEFAULT_PROFILE);
     }
-  }, [user]);
+  }
 
   // Fetch addresses from API when customer is authenticated
-  const refreshAddresses = useCallback(async () => {
-    if (!user?.id || !user.id.includes('-')) {
-      return;
-    }
-    try {
-      const response = await fetch(`/api/customers/${user.id}/addresses`);
-      if (response.ok) {
-        const json = await response.json();
-        const rawList = json?.data || (Array.isArray(json) ? json : []);
-        if (Array.isArray(rawList) && rawList.length > 0) {
-          const mapped = rawList.map(mapApiAddressToFrontend);
-          setAddresses(mapped);
-        } else if (process.env.NODE_ENV === 'production') {
-          setAddresses([]);
-        }
-      }
-    } catch (err: any) {
-      console.warn('Addresses API fetch notice:', err.message);
-    }
-  }, [user?.id]);
+  // Only real (UUID) accounts are synced with the server; demo accounts stay local.
+  const serverUserId = user?.id && user.id.includes('-') ? user.id : null;
+  const applyAddressLoad = useCallback((loaded: SavedAddress[] | undefined) => {
+    if (loaded) setAddresses(loaded);
+  }, []);
 
-  // Fetch admin customer list from API
+  const refreshAddresses = useCallback(async () => {
+    if (!serverUserId) return;
+    applyAddressLoad(await fetchAddressList(serverUserId));
+  }, [serverUserId, applyAddressLoad]);
+
+  // Apply a settled admin customer request to state.
+  const applyCustomerLoad = useCallback((result: CustomerLoadResult) => {
+    if (result.items) setAdminCustomers(result.items);
+    if (result.error) setError(result.error);
+    setIsLoading(false);
+    setIsInitialized(true);
+  }, []);
+
   const refreshCustomers = useCallback(async () => {
     setIsLoading(true);
     setError(null);
-    try {
-      const response = await fetch('/api/customers?pageSize=100');
-      if (response.ok) {
-        const json = await response.json();
-        const rawList = json?.data || (Array.isArray(json) ? json : []);
-        if (Array.isArray(rawList) && rawList.length > 0) {
-          const mapped = rawList.map(mapApiCustomerToFrontend);
-          setAdminCustomers(mapped);
-        } else if (process.env.NODE_ENV === 'production') {
-          setAdminCustomers([]);
-        } else {
-          setAdminCustomers(MOCK_CUSTOMERS);
-        }
-      } else {
-        if (process.env.NODE_ENV !== 'production') {
-          setAdminCustomers(MOCK_CUSTOMERS);
-        }
-      }
-    } catch (err: any) {
-      console.warn('Customer list API fetch fallback:', err.message);
-      setError(err.message || 'Error loading customers');
-      if (process.env.NODE_ENV !== 'production') {
-        setAdminCustomers(MOCK_CUSTOMERS);
-      }
-    } finally {
-      setIsLoading(false);
-      setIsInitialized(true);
-    }
-  }, []);
+    applyCustomerLoad(await fetchCustomerList());
+  }, [applyCustomerLoad]);
 
   // Only request data this user can access (avoids guaranteed 401/403 calls on every page load).
+  // Mark the load as started during render when access is granted, then fetch in the effect.
   const { canLoadStaffData } = useDataAccess();
+  const [loadStartedFor, setLoadStartedFor] = useState(false);
+  if (canLoadStaffData !== loadStartedFor) {
+    setLoadStartedFor(canLoadStaffData);
+    if (canLoadStaffData) {
+      setIsLoading(true);
+      setError(null);
+    }
+  }
   useEffect(() => {
-    if (canLoadStaffData) refreshCustomers();
-  }, [refreshCustomers, canLoadStaffData]);
+    if (canLoadStaffData) fetchCustomerList().then(applyCustomerLoad);
+  }, [applyCustomerLoad, canLoadStaffData]);
 
   useEffect(() => {
-    refreshAddresses();
-  }, [refreshAddresses]);
+    if (serverUserId) fetchAddressList(serverUserId).then(applyAddressLoad);
+  }, [serverUserId, applyAddressLoad]);
 
   const updateProfile = useCallback(
     (data: Partial<CustomerProfile>) => {
@@ -270,8 +334,8 @@ export function CustomerProvider({ children }: { children: React.ReactNode }) {
       }));
 
       // If user is authenticated with a valid UUID, persist to server
-      if (user?.id && user.id.includes('-')) {
-        fetch(`/api/customers/${user.id}`, {
+      if (serverUserId) {
+        fetch(`/api/customers/${serverUserId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -283,7 +347,7 @@ export function CustomerProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [user?.id]
+    [serverUserId]
   );
 
   const addAddress = useCallback(
@@ -306,8 +370,8 @@ export function CustomerProvider({ children }: { children: React.ReactNode }) {
       });
 
       // Background sync to API if user ID is a valid UUID
-      if (user?.id && user.id.includes('-')) {
-        fetch(`/api/customers/${user.id}/addresses`, {
+      if (serverUserId) {
+        fetch(`/api/customers/${serverUserId}/addresses`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -340,7 +404,7 @@ export function CustomerProvider({ children }: { children: React.ReactNode }) {
 
       return newAddress;
     },
-    [addresses.length, user?.id]
+    [addresses.length, serverUserId]
   );
 
   const updateAddress = useCallback(
@@ -367,8 +431,8 @@ export function CustomerProvider({ children }: { children: React.ReactNode }) {
       });
 
       // Background sync to API if UUID
-      if (user?.id && user.id.includes('-') && id.includes('-')) {
-        fetch(`/api/customers/${user.id}/addresses/${id}`, {
+      if (serverUserId && id.includes('-')) {
+        fetch(`/api/customers/${serverUserId}/addresses/${id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -387,7 +451,7 @@ export function CustomerProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [user?.id]
+    [serverUserId]
   );
 
   const deleteAddress = useCallback(
@@ -407,15 +471,15 @@ export function CustomerProvider({ children }: { children: React.ReactNode }) {
       });
 
       // Background sync to API if UUID
-      if (user?.id && user.id.includes('-') && id.includes('-')) {
-        fetch(`/api/customers/${user.id}/addresses/${id}`, {
+      if (serverUserId && id.includes('-')) {
+        fetch(`/api/customers/${serverUserId}/addresses/${id}`, {
           method: 'DELETE',
         }).catch((err) => {
           console.warn('Background address delete sync notice:', err);
         });
       }
     },
-    [user?.id]
+    [serverUserId]
   );
 
   const setDefaultAddress = useCallback(
@@ -428,8 +492,8 @@ export function CustomerProvider({ children }: { children: React.ReactNode }) {
       );
 
       // Background sync to API if UUID
-      if (user?.id && user.id.includes('-') && id.includes('-')) {
-        fetch(`/api/customers/${user.id}/addresses/${id}`, {
+      if (serverUserId && id.includes('-')) {
+        fetch(`/api/customers/${serverUserId}/addresses/${id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ isDefault: true }),
@@ -438,7 +502,7 @@ export function CustomerProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [user?.id]
+    [serverUserId]
   );
 
   const defaultAddress = useMemo(() => {
