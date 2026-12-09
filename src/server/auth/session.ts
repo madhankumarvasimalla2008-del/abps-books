@@ -4,6 +4,7 @@ import { authUsers, userRoles, roles, customerProfiles, staffProfiles } from '@/
 import { AuthContext, UserRole } from './types';
 import { ForbiddenError, UnauthorizedError } from '../errors';
 import { createSupabaseClientFromRequest, createSupabaseServerClient } from '@/lib/supabase/server';
+import { EnvValidationError } from '@/lib/env';
 import type { User as SupabaseUser, SupabaseClient } from '@supabase/supabase-js';
 import { normalizeIndianPhone } from '@/lib/phone';
 
@@ -281,7 +282,10 @@ export async function resolveAuthContextFromRequest(req: Request): Promise<AuthC
     if (err instanceof ForbiddenError) {
       throw err;
     }
-    if (process.env.NODE_ENV !== 'production' || process.env.AUTH_DEBUG === 'true') {
+    if (err instanceof EnvValidationError && process.env.NODE_ENV === 'production') {
+      // Fail closed (unauthenticated) but make the misconfiguration visible. Names only, no values.
+      console.error(`[auth] ${err.message}`);
+    } else if (process.env.NODE_ENV !== 'production' || process.env.AUTH_DEBUG === 'true') {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn('[auth] Unexpected error during session resolution:', msg);
     }

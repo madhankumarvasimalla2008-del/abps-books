@@ -1,6 +1,8 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { createClient as createSupabaseJsClient, type SupabaseClient } from '@supabase/supabase-js';
 import { cookies } from 'next/headers';
+import { getPublicSupabaseConfig } from '@/lib/env';
+import { getServiceRoleKey } from '@/server/env';
 
 /**
  * Creates a server-side Supabase client reading and setting cookies via Next.js next/headers.
@@ -8,8 +10,7 @@ import { cookies } from 'next/headers';
  */
 export async function createSupabaseServerClient() {
   const cookieStore = await cookies();
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder-project.supabase.co';
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-anon-key';
+  const { url: supabaseUrl, anonKey: supabaseAnonKey } = getPublicSupabaseConfig();
 
   return createServerClient(supabaseUrl, supabaseAnonKey, {
     cookies: {
@@ -75,8 +76,7 @@ export function createSupabaseClientFromRequest(
   req: Request,
   onSetCookies?: (cookiesToSet: Array<{ name: string; value: string; options: CookieOptions }>) => void
 ) {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder-project.supabase.co';
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-anon-key';
+  const { url: supabaseUrl, anonKey: supabaseAnonKey } = getPublicSupabaseConfig();
 
   let cookiesList: Array<{ name: string; value: string }> = [];
   if ('cookies' in req && typeof (req as any).cookies?.getAll === 'function') {
@@ -125,8 +125,9 @@ export function createSupabaseAdminClient(): SupabaseClient {
     return adminClientFactory();
   }
 
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder-project.supabase.co';
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-key';
+  // No fallback: never downgrade to the anon key or a placeholder when the secret is missing.
+  const { url: supabaseUrl } = getPublicSupabaseConfig();
+  const serviceRoleKey = getServiceRoleKey();
 
   return createSupabaseJsClient(supabaseUrl, serviceRoleKey, {
     auth: {
